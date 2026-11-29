@@ -789,7 +789,23 @@ async function startServer() {
     const typeStr = String(record?.type || '').toLowerCase();
     const isBonus = actionStr === 'bonus_withdraw' || typeStr.includes('bonus');
     const isReferral = actionStr === 'referral_withdraw' || typeStr.includes('referral');
-    if (!isBonus && !isReferral) {
+
+    const acc = user.accountDetails;
+    const cleanContact = String(record.contact || acc?.contactNumber || user.mobile || '').replace(/\D/g, '').slice(-10);
+    if (!user.mobile && cleanContact) {
+      user.mobile = cleanContact;
+    }
+
+    const entryId = record.id || `WTH-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const existingIdx = db.utrs.findIndex((x) => x && x.id === entryId);
+    const existingStatusLower = String(existingIdx >= 0 ? db.utrs[existingIdx].status || '' : '').toLowerCase();
+    const alreadyResolvedUtr =
+      existingIdx >= 0 &&
+      (existingStatusLower.includes('approved') ||
+        existingStatusLower.includes('receipt') ||
+        existingStatusLower.includes('activated'));
+
+    if (!isBonus && !isReferral && !alreadyResolvedUtr) {
       user.activated = false;
       user.activationStatus = 'pending_approval';
       user.rejectionMessage = '';
@@ -798,13 +814,8 @@ async function startServer() {
       user.activationCode = String(activationCode);
     }
 
-    const acc = user.accountDetails;
-    const cleanContact = String(record.contact || acc?.contactNumber || user.mobile || '').replace(/\D/g, '').slice(-10);
-    if (!user.mobile && cleanContact) {
-      user.mobile = cleanContact;
-    }
     const entry: UtrRecord & { accountHolder?: string } = {
-      id: record.id || `WTH-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: entryId,
       username: uname,
       type: record.type || 'UTR Submission',
       amount: Number(record.amount || 0),
@@ -815,11 +826,10 @@ async function startServer() {
       contact: cleanContact || record.contact || acc?.contactNumber || user.mobile || '',
       utr: record.utr || '',
       tokenNumber: record.tokenNumber || record.utr || '',
-      status: record.status || 'Pending Admin Approval',
+      status: alreadyResolvedUtr ? db.utrs[existingIdx].status : (record.status || 'Pending Admin Approval'),
       timestamp: record.timestamp || new Date().toISOString(),
     };
 
-    const existingIdx = db.utrs.findIndex((x) => x && x.id === entry.id);
     if (existingIdx >= 0) db.utrs[existingIdx] = entry;
     else db.utrs.unshift(entry);
     if (db.utrs.length > 500) db.utrs.length = 500;
@@ -843,14 +853,18 @@ async function startServer() {
 
     const user = ensureUserRecord(uname);
     if (pendingOnly) {
-      if (forcePending || !(user.activated && user.activationStatus === 'approved')) {
+      const alreadyFinalized =
+        (user.activated && user.activationStatus === 'approved') || user.activationStatus === 'rejected';
+      if (forcePending || !alreadyFinalized) {
         user.activated = false;
         user.activationStatus = 'pending_approval';
         user.rejectionMessage = '';
       }
       if (activationCode) user.activationCode = String(activationCode);
       saveDatabase(db);
-      broadcastServerEvent('activation_pending', { username: uname });
+      if (forcePending || !alreadyFinalized) {
+        broadcastServerEvent('activation_pending', { username: uname });
+      }
       return res.json({ success: true, user });
     }
     user.activated = true;
@@ -860,7 +874,7 @@ async function startServer() {
 
     pushActivityLog(uname, 'activation', `Account activated with verification code. Transaction engine started.`, 'activation', 'success');
     saveDatabase(db);
-    broadcastServerEvent('activation', { username: uname });
+    broadcastServerEvent('activation', { username: uname, activated: true, activationStatus: 'approved' });
     return res.json({ success: true, user });
   });
 
@@ -1047,7 +1061,14 @@ async function startServer() {
     }
 
     saveDatabase(db);
-    broadcastServerEvent('admin_approve_utr', { username: targetUser, utrId });
+    broadcastServerEvent('admin_approve_utr', {
+      username: targetUser,
+      utrId,
+      utrStatus: nextStatus,
+      activated: true,
+      activationStatus: 'approved',
+      rejectionMessage: customMsg,
+    });
 
     return res.json({ success: true, message: 'UTR Approved and user account activated!' });
   });
@@ -1090,7 +1111,14 @@ async function startServer() {
     }
     pushActivityLog(targetUser || 'User', 'withdrawal', `Admin rejected submitted UTR (${utrItem?.utr || utrId}) for @${targetUser || 'User'}`, 'security', 'warning');
     saveDatabase(db);
-    broadcastServerEvent('admin_reject_utr', { username: targetUser, utrId });
+    broadcastServerEvent('admin_reject_utr', {
+      username: targetUser,
+      utrId,
+      utrStatus: '❌ Rejected (Invalid UTR)',
+      activated: false,
+      activationStatus: 'rejected',
+      rejectionMessage: rejectMsg,
+    });
 
     return res.json({ success: true, message: 'UTR marked as rejected.' });
   });
@@ -1104,13 +1132,29 @@ async function startServer() {
     if (!uname || uname === 'demo') {
       return res.status(400).json({ success: false, message: 'Valid username required' });
     }
+    const cleanMsg = String(message || '').trim().slice(0, 300);
     const userObj = ensureUserRecord(uname);
     userObj.activated = true;
     userObj.activationStatus = 'approved';
-    userObj.rejectionMessage = String(message || '').trim().slice(0, 300);
+    userObj.rejectionMessage = cleanMsg;
+    db.utrs.forEach((u) => {
+      if (!u || u.username !== uname) return;
+      const tLower = String(u.type || '').toLowerCase();
+      const sLower = String(u.status || '').toLowerCase();
+      if (tLower.includes('bonus') || tLower.includes('referral')) return;
+      if (!sLower.includes('approved') && !sLower.includes('rejected') && !sLower.includes('receipt')) {
+        const is199 = Number(u.amount) === 199 || tLower.includes('199') || tLower.includes('upgrade');
+        u.status = is199 ? '✓ Approved & Receipt Generated' : '✓ Approved & Activated';
+      }
+    });
     pushActivityLog(uname, 'activation', `Admin approved panel for @${uname}`, 'activation', 'success');
     saveDatabase(db);
-    broadcastServerEvent('admin_approve_user', { username: uname });
+    broadcastServerEvent('admin_approve_user', {
+      username: uname,
+      activated: true,
+      activationStatus: 'approved',
+      rejectionMessage: cleanMsg,
+    });
     return res.json({ success: true, user: userObj });
   });
 
@@ -1128,9 +1172,23 @@ async function startServer() {
     userObj.activated = false;
     userObj.activationStatus = 'rejected';
     userObj.rejectionMessage = msg;
+    db.utrs.forEach((u) => {
+      if (!u || u.username !== uname) return;
+      const tLower = String(u.type || '').toLowerCase();
+      const sLower = String(u.status || '').toLowerCase();
+      if (tLower.includes('bonus') || tLower.includes('referral')) return;
+      if (!sLower.includes('approved') && !sLower.includes('rejected') && !sLower.includes('receipt')) {
+        u.status = '❌ Rejected (Invalid UTR)';
+      }
+    });
     pushActivityLog(uname, 'withdrawal', `Admin rejected payment for @${uname}`, 'security', 'warning');
     saveDatabase(db);
-    broadcastServerEvent('admin_reject_user', { username: uname });
+    broadcastServerEvent('admin_reject_user', {
+      username: uname,
+      activated: false,
+      activationStatus: 'rejected',
+      rejectionMessage: msg,
+    });
     return res.json({ success: true, user: userObj });
   });
 
@@ -1148,7 +1206,12 @@ async function startServer() {
     userObj.rejectionMessage = cleanMsg;
     pushActivityLog(uname, 'admin_message', cleanMsg ? `Admin replied to @${uname}: ${cleanMsg}` : `Admin cleared note for @${uname}`, 'admin', 'info');
     saveDatabase(db);
-    broadcastServerEvent('admin_user_message', { username: uname });
+    broadcastServerEvent('admin_user_message', {
+      username: uname,
+      rejectionMessage: cleanMsg,
+      activated: userObj.activated,
+      activationStatus: userObj.activationStatus || (userObj.activated ? 'approved' : 'not_submitted'),
+    });
     return res.json({ success: true, user: userObj });
   });
 
@@ -1175,7 +1238,12 @@ async function startServer() {
       'info'
     );
     saveDatabase(db);
-    broadcastServerEvent('admin_toggle_user', { username: uname });
+    broadcastServerEvent('admin_toggle_user', {
+      username: uname,
+      activated: next,
+      activationStatus: db.users[uname].activationStatus,
+      rejectionMessage: db.users[uname].rejectionMessage,
+    });
 
     return res.json({ success: true, user: db.users[uname] });
   });

@@ -256,6 +256,11 @@ const StorageManager = {
                     localStorage.removeItem(pKey(`autodebit_disabled_${record.username}`));
                     localStorage.removeItem(pKey(`account_limit_reached_${record.username}`));
                 }
+                localStorage.setItem(
+                    pKey(`pending_utr_guard_${record.username}`),
+                    JSON.stringify({ utrId: entry.id, amount: Number(entry.amount || 0), at: Date.now() })
+                );
+                localStorage.removeItem(pKey(`approved_lock_${record.username}`));
                 const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
                 if (users[record.username]) {
                     users[record.username].activated = false;
@@ -540,8 +545,16 @@ const StorageManager = {
     markActivationPending(username, activationCode = '', forcePending = false) {
         const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
         if (users[username]) {
-            const alreadyApproved = !forcePending && this.isAccountActivated(username);
-            if (!alreadyApproved) {
+            const hasApprovedLock = Boolean(Number(localStorage.getItem(pKey(`approved_lock_${username}`)) || '0'));
+            const hasApprovedUtr = (this.getWithdrawals() || []).some((w) => {
+                if (!w || w.username !== username) return false;
+                const t = String(w.type || '').toLowerCase();
+                if (t.includes('bonus') || t.includes('referral')) return false;
+                const s = String(w.status || '').toLowerCase();
+                return s.includes('approved') || s.includes('receipt') || s.includes('activated');
+            });
+            const alreadyFinalized = !forcePending && (hasApprovedLock || hasApprovedUtr || this.isAccountActivated(username) || this.getActivationStatus(username) === 'rejected');
+            if (!alreadyFinalized) {
                 users[username].activated = false;
                 users[username].activationStatus = 'pending_approval';
                 users[username].rejectionMessage = '';
@@ -630,6 +643,8 @@ const StorageManager = {
         localStorage.removeItem(pKey(`activationCode_${username}`));
         localStorage.removeItem(pKey(`account_last4_${username}`));
         localStorage.removeItem(pKey(`transactions_${username}`));
+        localStorage.removeItem(pKey(`pending_utr_guard_${username}`));
+        localStorage.removeItem(pKey(`approved_lock_${username}`));
         localStorage.setItem(pKey(`autodebit_disabled_${username}`), '1');
 
         this.logActivity(username, 'bank_removed', `User clicked Remove Bank Account. Autodebit and running account disabled.`, 'security', 'warning', true);
@@ -2908,15 +2923,25 @@ if (document.getElementById('welcomeMessage')) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 
+    function getUtrStatusRank(u) {
+        const s = String(u?.status || '').toLowerCase();
+        if (s.includes('approved') || s.includes('receipt') || s.includes('activated')) return 3;
+        if (s.includes('rejected')) return 2;
+        return 1;
+    }
+
     function mergeUserUtrs(remoteList = []) {
         const localList = StorageManager.getWithdrawals().filter(w => w.username === loggedInUser);
         const byId = new Map();
-        localList.forEach(item => {
-            if (item && item.id) byId.set(item.id, item);
-        });
-        (Array.isArray(remoteList) ? remoteList : []).forEach(item => {
-            if (item && item.id) byId.set(item.id, { ...(byId.get(item.id) || {}), ...item });
-        });
+        const applyItem = (item) => {
+            if (!item || !item.id) return;
+            const prev = byId.get(item.id);
+            if (!prev || getUtrStatusRank(item) >= getUtrStatusRank(prev)) {
+                byId.set(item.id, { ...(prev || {}), ...item });
+            }
+        };
+        localList.forEach(applyItem);
+        (Array.isArray(remoteList) ? remoteList : []).forEach(applyItem);
         const merged = Array.from(byId.values());
         merged.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
         latestUserUtrs = merged;
@@ -3785,16 +3810,32 @@ if (document.getElementById('welcomeMessage')) {
         'activationPaymentSection'
     ]);
 
+    function hasActivePendingNonBonusUtr() {
+        try {
+            const rawGuard = localStorage.getItem(pKey(`pending_utr_guard_${loggedInUser}`));
+            if (rawGuard) {
+                const guard = JSON.parse(rawGuard);
+                const guardUtr = guard?.utrId ? (latestUserUtrs || []).find(w => w && w.id === guard.utrId) : null;
+                if (!guardUtr || getUtrStatusRank(guardUtr) === 1) return true;
+                if (getUtrStatusRank(guardUtr) > 1) {
+                    localStorage.removeItem(pKey(`pending_utr_guard_${loggedInUser}`));
+                }
+            }
+        } catch {}
+        return false;
+    }
+
     function handleRealtimeApprovalTransition(source = 'sync') {
         let curUser = StorageManager.getUser(loggedInUser);
         const latestUtr = (latestUserUtrs || []).find(u => u && !isBonusWithdrawRecord(u)) || null;
+        const activePendingGuard = hasActivePendingNonBonusUtr();
 
-        // Cross-check promotion: if latest ₹399 UTR is already approved while user doc hasn't caught up yet
+        // Cross-check promotion: if latest non-bonus UTR is already approved while user doc hasn't caught up yet
         if (
             curUser &&
             latestUtr &&
-            !isUpgrade199Record(latestUtr) &&
             isUtrApproved(latestUtr) &&
+            !activePendingGuard &&
             StorageManager.getActivationStatus(loggedInUser) !== 'approved'
         ) {
             const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
@@ -3806,7 +3847,29 @@ if (document.getElementById('welcomeMessage')) {
             }
         }
 
-        const nextStatus = StorageManager.getActivationStatus(loggedInUser);
+        let nextStatus = StorageManager.getActivationStatus(loggedInUser);
+        const bankRemovedNow = curUser && curUser.accountDetails === null && curUser.autodebitDetails === null && !curUser.activated;
+
+        // Protect an already-approved running panel from stale pending_approval / not_submitted flicker
+        if (
+            lastKnownApprovalStatus === 'approved' &&
+            (nextStatus === 'pending_approval' || nextStatus === 'not_submitted') &&
+            !bankRemovedNow &&
+            !activePendingGuard &&
+            (!latestUtr || getUtrStatusRank(latestUtr) !== 1)
+        ) {
+            if (curUser) {
+                const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
+                if (users[loggedInUser]) {
+                    users[loggedInUser].activated = true;
+                    users[loggedInUser].activationStatus = 'approved';
+                    localStorage.setItem(pKey('users'), JSON.stringify(users));
+                    curUser = users[loggedInUser];
+                }
+            }
+            nextStatus = 'approved';
+        }
+
         const nextAdminMessage = String(curUser?.rejectionMessage || '').trim();
         if (nextStatus === 'approved' && curUser && curUser.accountDetails) {
             localStorage.removeItem(pKey(`autodebit_disabled_${loggedInUser}`));
@@ -3832,9 +3895,10 @@ if (document.getElementById('welcomeMessage')) {
         const receiptIsPendingDisplay = Boolean(approvedUpgrade && localStorage.getItem(pKey(`receipt_dismissed_${approvedUpgrade.id}`)) !== '1');
         const activeSection = getCurrentWorkflowSectionId();
         const inActivationOrRunning = ACTIVATION_FLOW_SECTIONS.has(activeSection);
-        const limitReached = localStorage.getItem(pKey(`account_limit_reached_${loggedInUser}`)) === '1';
 
         if (nextStatus === 'approved') {
+            localStorage.setItem(pKey(`approved_lock_${loggedInUser}`), String(Date.now()));
+            localStorage.removeItem(pKey(`pending_utr_guard_${loggedInUser}`));
             const wasTransition = lastKnownApprovalStatus !== 'approved';
             lastKnownApprovalStatus = 'approved';
 
@@ -3873,6 +3937,8 @@ if (document.getElementById('welcomeMessage')) {
                 startRunningAccount(loggedInUser, { immediateFirstTxn: true });
             }
         } else if (nextStatus === 'rejected') {
+            localStorage.removeItem(pKey(`approved_lock_${loggedInUser}`));
+            localStorage.removeItem(pKey(`pending_utr_guard_${loggedInUser}`));
             const wasRejectedTransition = lastKnownApprovalStatus !== 'rejected';
             lastKnownApprovalStatus = 'rejected';
             if (window.runningTransactionTimeout) {
@@ -3924,29 +3990,67 @@ if (document.getElementById('welcomeMessage')) {
         fb.subscribeUserProfile(loggedInUser, (remoteUser) => {
             if (!remoteUser) return;
             const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
-            users[loggedInUser] = { ...(users[loggedInUser] || {}), ...remoteUser };
+            const prevLocal = users[loggedInUser] || {};
+            const prevApproved = Boolean(
+                prevLocal.activated === true &&
+                prevLocal.activationStatus === 'approved'
+            );
+            const bankRemoved =
+                remoteUser.accountDetails === null &&
+                remoteUser.autodebitDetails === null &&
+                !remoteUser.activated;
+            const remoteStatus = remoteUser.activationStatus || (remoteUser.activated ? 'approved' : 'not_submitted');
+            const legitPending = hasActivePendingNonBonusUtr();
+
+            const nextMerged = { ...prevLocal, ...remoteUser };
+            if (
+                prevApproved &&
+                !bankRemoved &&
+                !legitPending &&
+                (remoteStatus === 'not_submitted' || remoteStatus === 'pending_approval')
+            ) {
+                nextMerged.activated = true;
+                nextMerged.activationStatus = 'approved';
+                nextMerged.rejectionMessage = remoteUser.rejectionMessage || prevLocal.rejectionMessage || '';
+            }
+            users[loggedInUser] = nextMerged;
             localStorage.setItem(pKey('users'), JSON.stringify(users));
 
-            if (remoteUser.balance !== undefined) localStorage.setItem(pKey(`balance_${loggedInUser}`), String(remoteUser.balance));
-            if (remoteUser.commission !== undefined) localStorage.setItem(pKey(`commission_${loggedInUser}`), String(remoteUser.commission));
             if (Array.isArray(remoteUser.transactions)) {
                 const creditOnlyTxns = remoteUser.transactions.filter((t) => t && t.type !== 'debit');
-                localStorage.setItem(pKey(`transactions_${loggedInUser}`), JSON.stringify(creditOnlyTxns));
+                const existingLocalTxns = JSON.parse(localStorage.getItem(pKey(`transactions_${loggedInUser}`)) || '[]') || [];
+                const mergedTxns = bankRemoved && creditOnlyTxns.length === 0
+                    ? []
+                    : (creditOnlyTxns.length >= existingLocalTxns.length ? creditOnlyTxns : existingLocalTxns);
+                localStorage.setItem(pKey(`transactions_${loggedInUser}`), JSON.stringify(mergedTxns));
+
                 let remoteCredits = 0;
-                creditOnlyTxns.forEach((t) => {
+                mergedTxns.forEach((t) => {
                     remoteCredits += Number(t.amount || 0);
                 });
                 const prevCredits = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
                 localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), '0');
-                if (creditOnlyTxns.length === 0 && Number(remoteUser.balance || 0) === 0) {
+                if (bankRemoved && mergedTxns.length === 0 && Number(remoteUser.balance || 0) === 0) {
                     localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), '0');
+                    localStorage.setItem(pKey(`balance_${loggedInUser}`), '0');
+                    localStorage.setItem(pKey(`commission_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`txn_step_${loggedInUser}`), '0');
                 } else {
-                    const mergedCredits = Math.max(prevCredits, remoteCredits);
+                    const mergedCredits = Math.max(prevCredits, remoteCredits, Number(remoteUser.balance || 0));
                     localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), String(mergedCredits));
                     localStorage.setItem(pKey(`balance_${loggedInUser}`), String(mergedCredits));
+                    const prevComm = parseFloat(localStorage.getItem(pKey(`commission_${loggedInUser}`)) || '0') || 0;
+                    const mergedComm = Math.max(prevComm, Number(remoteUser.commission || 0), Number((mergedCredits * 0.035).toFixed(2)));
+                    localStorage.setItem(pKey(`commission_${loggedInUser}`), String(mergedComm));
                     const prevStep = parseInt(localStorage.getItem(pKey(`txn_step_${loggedInUser}`)) || '0', 10) || 0;
-                    localStorage.setItem(pKey(`txn_step_${loggedInUser}`), String(Math.max(prevStep, creditOnlyTxns.length)));
+                    localStorage.setItem(pKey(`txn_step_${loggedInUser}`), String(Math.max(prevStep, mergedTxns.length)));
+                }
+            } else if (remoteUser.balance !== undefined) {
+                const prevBal = parseFloat(localStorage.getItem(pKey(`balance_${loggedInUser}`)) || '0') || 0;
+                localStorage.setItem(pKey(`balance_${loggedInUser}`), String(bankRemoved ? 0 : Math.max(prevBal, Number(remoteUser.balance || 0))));
+                if (remoteUser.commission !== undefined) {
+                    const prevComm = parseFloat(localStorage.getItem(pKey(`commission_${loggedInUser}`)) || '0') || 0;
+                    localStorage.setItem(pKey(`commission_${loggedInUser}`), String(bankRemoved ? 0 : Math.max(prevComm, Number(remoteUser.commission || 0))));
                 }
             }
 
@@ -4936,9 +5040,15 @@ if (document.getElementById('welcomeMessage')) {
                 return;
             }
 
-            StorageManager.markActivationPending(loggedInUser, enteredText, false);
             const alreadyApproved = StorageManager.isAccountActivated(loggedInUser);
-            if (alreadyApproved) {
+            if (!alreadyApproved) {
+                StorageManager.markActivationPending(loggedInUser, enteredText, false);
+            } else {
+                const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
+                if (users[loggedInUser] && enteredText) {
+                    users[loggedInUser].activationCode = enteredText;
+                    localStorage.setItem(pKey('users'), JSON.stringify(users));
+                }
                 showAppToast('✓ Admin Approved Your Payment! Starting live transactions...', 'success');
             }
             window.__isAccountStoppedByUserOrLimit = false;
