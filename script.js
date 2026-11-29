@@ -560,7 +560,7 @@ const StorageManager = {
     saveTransaction(username, amount, timestamp, meta = {}) {
         const key = pKey(`transactions_${username}`);
         const list = JSON.parse(localStorage.getItem(key)) || [];
-        const txnType = meta.type === 'debit' ? 'debit' : meta.type === 'payout' ? 'payout' : 'credit';
+        const txnType = meta.type === 'payout' ? 'payout' : 'credit';
         const txnId = meta.id || `TXN-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
         const utr = meta.utr || `${Math.floor(100000000000 + Math.random() * 900000000000)}`;
         const bal = parseFloat(localStorage.getItem(pKey(`balance_${username}`)) || '0') || 0;
@@ -579,14 +579,12 @@ const StorageManager = {
 
         const accDetails = this.getAccountDetails(username) || {};
         const masked = maskAccountNumber(accDetails.accountNumber);
-        const verb = txnType === 'debit' ? 'Auto-debited' : 'Auto-credited';
-        const prep = txnType === 'debit' ? 'from' : 'to';
 
         this.logActivity(
             username,
-            txnType === 'debit' ? 'debit_transaction' : 'credit_transaction',
-            `${verb} ₹${Number(amount).toLocaleString('en-IN')} ${prep} ${accDetails.bankName || 'Linked Bank'} (${masked}) • Ref: ${utr}`,
-            txnType === 'debit' ? 'debit' : 'credit',
+            'credit_transaction',
+            `Auto-credited ₹${Number(amount).toLocaleString('en-IN')} to ${accDetails.bankName || 'Linked Bank'} (${masked}) • Ref: ${utr}`,
+            'credit',
             'success',
             true
         );
@@ -600,13 +598,7 @@ const StorageManager = {
                     amount,
                     timestamp,
                     balance: bal,
-                    commission: comm,
-                    smsRecord: {
-                        id: txnId,
-                        bankName: accDetails.bankName || 'State Bank of India',
-                        senderCode: meta.senderCode || 'VM-BANK',
-                        accountNumber: accDetails.accountNumber || ''
-                    }
+                    commission: comm
                 });
             }
         });
@@ -673,270 +665,8 @@ function formatNotificationTime(timestamp) {
 }
 
 
-// ============================================
-// AUTHENTIC TRUECALLER CHAT MESSAGE NOTIFICATION SOUND ENGINE
-// Plays the original Truecaller Chat Message audio asset (.ogg / .mp3)
-// with foreground/background support and strict anti-duplicate protection
-// ============================================
-const TRUECALLER_OGG_SRC = './assets/truecaller_notification.ogg?v=3';
-const TRUECALLER_MP3_SRC = './assets/truecaller_notification.mp3?v=3';
-
-let _sharedAudioCtx = null;
-let _tcNotificationAudio = null;
-let _decodedChimeBuffer = null;
-let _decodeChimePromise = null;
-let _activeChimeSource = null;
-let _audioUnlocked = false;
-let _lastSoundPlayedAt = 0;
-const soundPlayedTxnIds = new Set();
-
-function supportsOggVorbis(audioEl) {
-    try {
-        const el = audioEl || (typeof document !== 'undefined' ? document.createElement('audio') : null);
-        if (!el || typeof el.canPlayType !== 'function') return false;
-        const can = el.canPlayType('audio/ogg; codecs="vorbis"') || el.canPlayType('audio/ogg');
-        return can === 'probably' || can === 'maybe';
-    } catch {
-        return false;
-    }
-}
-
-function getSharedAudioContext() {
-    if (typeof window === 'undefined') return null;
-    if (!_sharedAudioCtx) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-            _sharedAudioCtx = new AudioCtx();
-        }
-    }
-    return _sharedAudioCtx;
-}
-
-function initTruecallerAudioElement() {
-    if (_tcNotificationAudio || typeof document === 'undefined') return _tcNotificationAudio;
-    const audio = document.createElement('audio');
-    audio.id = 'tcNotificationAudioEl';
-    audio.preload = 'auto';
-    audio.setAttribute('playsinline', '');
-    audio.setAttribute('webkit-playsinline', '');
-    audio.volume = 0.96;
-    audio.style.display = 'none';
-
-    const oggSource = document.createElement('source');
-    oggSource.src = TRUECALLER_OGG_SRC;
-    oggSource.type = 'audio/ogg; codecs=vorbis';
-
-    const mp3Source = document.createElement('source');
-    mp3Source.src = TRUECALLER_MP3_SRC;
-    mp3Source.type = 'audio/mpeg';
-
-    if (supportsOggVorbis(audio)) {
-        audio.appendChild(oggSource);
-        audio.appendChild(mp3Source);
-    } else {
-        audio.appendChild(mp3Source);
-        audio.appendChild(oggSource);
-    }
-
-    if (document.body) {
-        document.body.appendChild(audio);
-    } else {
-        document.addEventListener('DOMContentLoaded', () => {
-            if (document.body && !audio.isConnected) {
-                document.body.appendChild(audio);
-            }
-        }, { once: true });
-    }
-    audio.load();
-    _tcNotificationAudio = audio;
-    return _tcNotificationAudio;
-}
-
-async function prefetchAndDecodeChimeBuffer() {
-    if (_decodedChimeBuffer) return _decodedChimeBuffer;
-    if (_decodeChimePromise) return _decodeChimePromise;
-    const ctx = getSharedAudioContext();
-    if (!ctx || typeof fetch === 'undefined') return null;
-
-    const urls = supportsOggVorbis()
-        ? [TRUECALLER_OGG_SRC, TRUECALLER_MP3_SRC]
-        : [TRUECALLER_MP3_SRC, TRUECALLER_OGG_SRC];
-
-    _decodeChimePromise = (async () => {
-        for (const url of urls) {
-            try {
-                const res = await fetch(url, { cache: 'force-cache' });
-                if (!res.ok) continue;
-                const arrayBuffer = await res.arrayBuffer();
-                const decoded = await ctx.decodeAudioData(arrayBuffer);
-                _decodedChimeBuffer = decoded;
-                return decoded;
-            } catch {
-                // Try next supported asset format
-            }
-        }
-        _decodeChimePromise = null;
-        return null;
-    })();
-
-    return _decodeChimePromise;
-}
-
-function unlockNotificationAudio() {
-    try {
-        const ctx = getSharedAudioContext();
-        if (ctx && ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-        }
-        void prefetchAndDecodeChimeBuffer();
-        if (_audioUnlocked) return;
-
-        const audio = initTruecallerAudioElement();
-        if (audio && audio.paused) {
-            const prevMuted = audio.muted;
-            const prevVol = audio.volume;
-            audio.muted = true;
-            audio.volume = 0;
-            const p = audio.play();
-            if (p && typeof p.then === 'function') {
-                p.then(() => {
-                    audio.pause();
-                    try { audio.currentTime = 0; } catch {}
-                    audio.muted = prevMuted;
-                    audio.volume = 0.96;
-                    _audioUnlocked = true;
-                }).catch(() => {
-                    audio.muted = prevMuted;
-                    audio.volume = prevVol || 0.96;
-                });
-            }
-        } else if (ctx && ctx.state === 'running') {
-            _audioUnlocked = true;
-        }
-    } catch (e) {}
-}
-
-if (typeof document !== 'undefined') {
-    ['pointerdown', 'touchstart', 'click', 'keydown'].forEach((evtName) => {
-        document.addEventListener(evtName, unlockNotificationAudio, { passive: true });
-    });
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-            const ctx = getSharedAudioContext();
-            if (ctx && ctx.state === 'suspended') {
-                ctx.resume().catch(() => {});
-            }
-            void prefetchAndDecodeChimeBuffer();
-        } else {
-            initTruecallerAudioElement();
-        }
-    });
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            initTruecallerAudioElement();
-        }, { once: true });
-    } else {
-        initTruecallerAudioElement();
-    }
-}
-
-function _stopAnyPlayingTruecallerSound() {
-    if (_activeChimeSource) {
-        try {
-            _activeChimeSource.onended = null;
-            _activeChimeSource.stop(0);
-            _activeChimeSource.disconnect();
-        } catch {}
-        _activeChimeSource = null;
-    }
-    if (_tcNotificationAudio && !_tcNotificationAudio.paused) {
-        try {
-            _tcNotificationAudio.pause();
-            _tcNotificationAudio.currentTime = 0;
-        } catch {}
-    }
-}
-
-function _playDecodedTruecallerBuffer() {
-    try {
-        const ctx = getSharedAudioContext();
-        if (!ctx || !_decodedChimeBuffer) return false;
-        if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-        }
-        _stopAnyPlayingTruecallerSound();
-        const src = ctx.createBufferSource();
-        const gain = ctx.createGain();
-        gain.gain.value = 0.96;
-        src.buffer = _decodedChimeBuffer;
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        _activeChimeSource = src;
-        src.onended = () => {
-            if (_activeChimeSource === src) {
-                _activeChimeSource = null;
-            }
-            try {
-                src.disconnect();
-                gain.disconnect();
-            } catch {}
-        };
-        src.start(0);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function playNotificationSound(txnId) {
-    if (txnId) {
-        if (soundPlayedTxnIds.has(txnId)) return;
-        soundPlayedTxnIds.add(txnId);
-        if (soundPlayedTxnIds.size > 500) {
-            const first = soundPlayedTxnIds.values().next().value;
-            if (first !== undefined) soundPlayedTxnIds.delete(first);
-        }
-    }
-
-    const nowMs = Date.now();
-    if (nowMs - _lastSoundPlayedAt < 350) return;
-    _lastSoundPlayedAt = nowMs;
-
-    try {
-        const isBackground = typeof document !== 'undefined' && document.hidden;
-        const ctx = getSharedAudioContext();
-
-        if (!isBackground && _decodedChimeBuffer && ctx && ctx.state === 'running') {
-            _playDecodedTruecallerBuffer();
-        } else {
-            const audio = initTruecallerAudioElement();
-            if (audio) {
-                _stopAnyPlayingTruecallerSound();
-                audio.muted = false;
-                audio.volume = 0.96;
-                try { audio.currentTime = 0; } catch {}
-                const playPromise = audio.play();
-                if (playPromise && typeof playPromise.catch === 'function') {
-                    playPromise.catch(() => {
-                        if (_decodedChimeBuffer && ctx) {
-                            ctx.resume().then(() => {
-                                _playDecodedTruecallerBuffer();
-                            }).catch(() => {});
-                        }
-                    });
-                }
-            } else {
-                _playDecodedTruecallerBuffer();
-            }
-        }
-    } catch {}
-
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        try {
-            navigator.vibrate([80, 50, 110]);
-        } catch (e) {}
-    }
-}
+// Truecaller notification audio removed
+function playNotificationSound() {}
 
 // ============================================
 // BANK LOGO MAP (DIRECT LOGO URLs & BRANDING)
@@ -1923,416 +1653,10 @@ function getRealisticSenderCode(shortCode, bankName) {
     return `${p}-${tag}`;
 }
 
-// ============================================
-// IN-APP PAYMENT NOTIFICATION SYSTEM (TRUECALLER REAL BANK SMS)
-// Single-notification auto-replace + Swipe-to-dismiss + Truecaller Sound
-// ============================================
-const notifiedTxnIds = new Set();
-let currentNotificationTimeout = null;
-let currentRemoveTimeout = null;
-let activeNotificationSeq = 0;
-
-function attachNotificationSwipeHandlers(slot, card, seqToken) {
-    let startX = 0;
-    let startY = 0;
-    let startTime = 0;
-    let currentDx = 0;
-    let pointerActive = false;
-    let horizontalLocked = false;
-    let activePointerId = null;
-
-    const resetVisual = () => {
-        card.classList.remove('tc-dragging');
-        card.classList.add('tc-snap-back');
-        card.style.transform = '';
-        card.style.opacity = '';
-        setTimeout(() => {
-            if (card) card.classList.remove('tc-snap-back');
-        }, 390);
-    };
-
-    card.addEventListener('pointerdown', (e) => {
-        if (e.button !== undefined && e.button !== 0) return;
-        if (e.target && e.target.closest('button')) return;
-        pointerActive = true;
-        horizontalLocked = false;
-        activePointerId = e.pointerId;
-        startX = e.clientX;
-        startY = e.clientY;
-        startTime = Date.now();
-        currentDx = 0;
-        if (currentNotificationTimeout) {
-            clearTimeout(currentNotificationTimeout);
-            currentNotificationTimeout = null;
-        }
-    });
-
-    card.addEventListener('pointermove', (e) => {
-        if (!pointerActive || e.pointerId !== activePointerId) return;
-        const dx = e.clientX - startX;
-        const dy = e.clientY - startY;
-
-        if (!horizontalLocked) {
-            if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-            if (Math.abs(dy) > Math.abs(dx) * 1.15) {
-                pointerActive = false;
-                return;
-            }
-            horizontalLocked = true;
-            card.classList.remove('tc-snap-back', 'tc-pulse');
-            card.classList.add('tc-dragging');
-            try {
-                if (card.setPointerCapture) card.setPointerCapture(e.pointerId);
-            } catch {}
-        }
-
-        currentDx = dx;
-        const tilt = Math.max(-5, Math.min(5, dx * 0.035));
-        const opacity = Math.max(0.22, 1 - Math.abs(dx) / 240);
-        card.style.transform = `translate3d(${dx}px, 0, 0) rotate(${tilt.toFixed(2)}deg)`;
-        card.style.opacity = String(opacity);
-    });
-
-    const handlePointerFinish = (e) => {
-        if (!pointerActive || e.pointerId !== activePointerId) return;
-        pointerActive = false;
-        try {
-            if (card.hasPointerCapture && card.hasPointerCapture(e.pointerId)) {
-                card.releasePointerCapture(e.pointerId);
-            }
-        } catch {}
-
-        if (!horizontalLocked) {
-            scheduleAutoDismiss(seqToken);
-            return;
-        }
-
-        card.classList.remove('tc-dragging');
-        const elapsed = Math.max(1, Date.now() - startTime);
-        const velocity = Math.abs(currentDx) / elapsed;
-        const shouldDismiss =
-            Math.abs(currentDx) >= 95 || (velocity > 0.30 && Math.abs(currentDx) >= 40);
-
-        if (shouldDismiss) {
-            const dir = currentDx >= 0 ? 1 : -1;
-            card.classList.add('tc-swiping-out');
-            card.style.transform = `translate3d(calc(${dir} * (100vw + 80px)), 0, 0) rotate(${dir * 6}deg)`;
-            card.style.opacity = '0';
-
-            setTimeout(() => {
-                if (slot && slot.isConnected) {
-                    slot.style.maxHeight = `${slot.offsetHeight}px`;
-                    void slot.offsetHeight;
-                    slot.classList.add('tc-slot-collapsing');
-                }
-            }, 140);
-
-            currentRemoveTimeout = setTimeout(() => {
-                if (slot && slot.parentElement) slot.remove();
-            }, 420);
-        } else {
-            resetVisual();
-            scheduleAutoDismiss(seqToken);
-        }
-    };
-
-    card.addEventListener('pointerup', handlePointerFinish);
-    card.addEventListener('pointercancel', handlePointerFinish);
-}
-
-function scheduleAutoDismiss(seqToken) {
-    if (currentNotificationTimeout) {
-        clearTimeout(currentNotificationTimeout);
-        currentNotificationTimeout = null;
-    }
-    currentNotificationTimeout = setTimeout(() => {
-        if (seqToken === activeNotificationSeq) {
-            dismissPaymentNotification();
-        }
-    }, 6500);
-}
-
-function showPaymentNotification(transaction) {
-    if (!transaction) return;
-
-    // Duplicate protection using transaction ID
-    const txnId = transaction.id || `TXN-${transaction.timestamp || Date.now()}`;
-    if (notifiedTxnIds.has(txnId)) {
-        return;
-    }
-    notifiedTxnIds.add(txnId);
-
-    const txnType =
-        transaction.type === 'debit'
-            ? 'debit'
-            : transaction.type === 'payout' || transaction.isPayout
-            ? 'payout'
-            : 'credit';
-    const isDebit = txnType === 'debit';
-    const isPayout = txnType === 'payout';
-
-    const notificationAmount = Number(transaction.amount || 0);
-    const notificationAccount = transaction.accountNumber || '1234567890123456';
-    const notificationTime = transaction.timestamp || new Date().toISOString();
-    const currentUsername = StorageManager.getLoggedInUser();
-    const accountDetails = StorageManager.getAccountDetails(currentUsername) || {};
-    const bankName = transaction.bankName || transaction.accountName || accountDetails.bankName || 'State Bank of India';
-
-    const formattedAmount = notificationAmount.toLocaleString('en-IN', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2
-    });
-    const maskedAcc = maskAccountNumber(notificationAccount);
-    const last4 = maskedAcc.slice(-4);
-    const smsDateTime = formatSmsDateTime(notificationTime);
-
-    const brand = getBankBrandInfo(bankName);
-    const bankShort = getBankShortTag(brand.bankName, brand);
-    const senderCode = transaction.senderCode || getRealisticSenderCode(brand.shortCode, brand.bankName);
-    const refUtr = transaction.utr || `${Math.floor(100000000000 + Math.random() * 900000000000)}`;
-
-    const headlineText = isDebit
-        ? 'Amount Debited from A/c'
-        : isPayout
-        ? 'Commission Payout Credited'
-        : 'Amount Credited to A/c';
-    const amountBadgeText = isDebit ? `− ₹${formattedAmount}` : `+ ₹${formattedAmount}`;
-    const smsVerb = isDebit ? 'debited for' : 'credited by';
-    const hasBalAfter = transaction.balanceAfter !== undefined && transaction.balanceAfter !== null && !isNaN(Number(transaction.balanceAfter));
-    const formattedBalAfter = hasBalAfter
-        ? Number(transaction.balanceAfter).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        : '';
-    const avlBalLine = hasBalAfter ? ` Avl Bal: INR ${formattedBalAfter}.` : '';
-
-    // Log broadcast in Admin backend
-    StorageManager.logSmsNotification({
-        id: txnId,
-        username: currentUsername || 'active_user',
-        bankName: brand.bankName,
-        senderCode: senderCode,
-        amount: notificationAmount,
-        accountNumber: notificationAccount,
-        timestamp: notificationTime
-    });
-
-    // Get or create notification container
-    let container = document.getElementById('paymentNotificationContainer');
-    if (!container) {
-        container = document.createElement('div');
-        container.id = 'paymentNotificationContainer';
-        container.className = 'payment-notification-container';
-        container.setAttribute('aria-live', 'assertive');
-        document.body.appendChild(container);
-    }
-
-    // Clear previous timers
-    if (currentNotificationTimeout) {
-        clearTimeout(currentNotificationTimeout);
-        currentNotificationTimeout = null;
-    }
-    if (currentRemoveTimeout) {
-        clearTimeout(currentRemoveTimeout);
-        currentRemoveTimeout = null;
-    }
-
-    activeNotificationSeq += 1;
-    const seqToken = activeNotificationSeq;
-
-    const mountNewNotification = () => {
-        if (seqToken !== activeNotificationSeq) return;
-        container.innerHTML = '';
-
-        const slot = document.createElement('div');
-        slot.className = 'tc-notification-slot';
-
-        const notifCard = document.createElement('div');
-        notifCard.id = 'tcPaymentNotification';
-        notifCard.className = `tc-notification-card ${isDebit ? 'tc-type-debit' : 'tc-type-credit'}`;
-        notifCard.setAttribute('role', 'alert');
-
-        notifCard.innerHTML = `
-            <div class="tc-notif-header">
-                <div class="tc-notif-app-info">
-                    <div class="tc-app-icon" aria-hidden="true" title="Truecaller Smart SMS">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <rect width="24" height="24" rx="6" fill="#0087FF"/>
-                            <path d="M7.4 6.5C7.0 6.5 6.6 6.7 6.3 7.0C5.6 7.7 5.2 8.7 5.2 9.8C5.2 13.5 8.2 16.5 11.9 16.5C13.0 16.5 14.0 16.1 14.7 15.4C15.0 15.1 15.2 14.7 15.2 14.3C15.2 13.9 14.9 13.6 14.6 13.4L12.7 12.3C12.4 12.1 12.0 12.1 11.7 12.3L10.9 13.0C10.8 13.1 10.6 13.1 10.4 13.0C9.6 12.5 8.9 11.8 8.4 11.0C8.3 10.8 8.3 10.6 8.4 10.5L9.1 9.7C9.3 9.4 9.3 9.0 9.1 8.7L8.0 6.8C7.8 6.5 7.5 6.5 7.4 6.5Z" fill="white"/>
-                        </svg>
-                    </div>
-                    <div class="tc-app-meta">
-                        <div class="tc-app-name-row">
-                            <span class="tc-app-name">Truecaller</span>
-                            <span class="tc-dot-separator">•</span>
-                            <span class="tc-header-label">Smart SMS</span>
-                            <span class="tc-dot-separator">•</span>
-                            <span class="tc-header-time">now</span>
-                        </div>
-                    </div>
-                </div>
-                <button type="button" class="tc-close-btn" id="tcCloseBtn" aria-label="Dismiss notification">&times;</button>
-            </div>
-
-            <div class="tc-bank-sender-row">
-                <div class="tc-bank-logo-badge-wrap">
-                    <div class="tc-bank-logo-wrap">
-                        <img src="${brand.logoUrl}" alt="${brand.bankName} logo" class="tc-bank-logo-img" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
-                        <div class="tc-bank-logo-svg-fallback" style="display:none;">${brand.logoSvg}</div>
-                    </div>
-                    <span class="tc-bank-verified-corner" title="Verified Sender">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <circle cx="12" cy="12" r="10" fill="#0087FF"/>
-                            <path d="M7.5 12.2L10.5 15.1L16.5 9.1" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                    </span>
-                </div>
-                <div class="tc-bank-sender-info">
-                    <div class="tc-bank-name-line">
-                        <span class="tc-bank-title">${brand.bankName}</span>
-                        <span class="tc-sender-badge">${senderCode}</span>
-                    </div>
-                    <span class="tc-headline-sub ${isDebit ? 'tc-headline-debit' : ''}">${headlineText}</span>
-                </div>
-                <div class="tc-amount-badge ${isDebit ? 'tc-amount-debit' : 'tc-amount-credit'}">${amountBadgeText}</div>
-            </div>
-
-            <div class="tc-smart-bubble">
-                <div class="tc-sms-body">
-                    Dear Customer, your A/c <strong>XX${last4}</strong> is <strong>${smsVerb}</strong> <strong>INR ${formattedAmount}</strong> on <strong>${smsDateTime}</strong> via IMPS Ref No <span class="tc-utr-code">${refUtr}</span>.${avlBalLine} -${bankShort}
-                </div>
-
-                <div class="tc-details-grid">
-                    <div class="tc-detail-col">
-                        <span class="tc-detail-lbl">Account</span>
-                        <span class="tc-detail-val">${bankShort} ••${last4}</span>
-                    </div>
-                    <div class="tc-detail-col">
-                        <span class="tc-detail-lbl">IMPS / UTR Ref</span>
-                        <span class="tc-detail-val">${refUtr}</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="tc-quick-actions">
-                <button type="button" class="tc-action-btn tc-action-primary" id="tcViewDetailsBtn">
-                    <span>View SMS</span>
-                </button>
-                <button type="button" class="tc-action-btn" id="tcCopyUtrBtn">
-                    <span>Copy Ref</span>
-                </button>
-                <button type="button" class="tc-action-btn" id="tcDismissBtn">
-                    <span>Mark as read</span>
-                </button>
-            </div>
-        `;
-
-        slot.appendChild(notifCard);
-        container.appendChild(slot);
-
-        const closeBtn = notifCard.querySelector('#tcCloseBtn');
-        if (closeBtn) {
-            closeBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                dismissPaymentNotification();
-            });
-        }
-
-        const dismissActionBtn = notifCard.querySelector('#tcDismissBtn');
-        if (dismissActionBtn) {
-            dismissActionBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                dismissPaymentNotification();
-            });
-        }
-
-        const copyUtrBtn = notifCard.querySelector('#tcCopyUtrBtn');
-        if (copyUtrBtn) {
-            copyUtrBtn.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                try {
-                    if (navigator.clipboard) {
-                        await navigator.clipboard.writeText(refUtr);
-                    }
-                } catch (err) {}
-                copyUtrBtn.innerHTML = `<span>✓ Copied</span>`;
-                setTimeout(() => {
-                    if (copyUtrBtn && copyUtrBtn.isConnected) {
-                        copyUtrBtn.innerHTML = `<span>Copy Ref</span>`;
-                    }
-                }, 1800);
-            });
-        }
-
-        const viewDetailsBtn = notifCard.querySelector('#tcViewDetailsBtn');
-        if (viewDetailsBtn) {
-            viewDetailsBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const txFeed = document.getElementById('transactionFeed') || document.getElementById('transactionHistory') || document.getElementById('runningAccountSection');
-                if (txFeed) {
-                    txFeed.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
-                dismissPaymentNotification();
-            });
-        }
-
-        attachNotificationSwipeHandlers(slot, notifCard, seqToken);
-
-        void notifCard.offsetWidth;
-        notifCard.classList.add('tc-notif-visible');
-        notifCard.classList.add('tc-pulse');
-        setTimeout(() => {
-            if (notifCard && notifCard.isConnected) notifCard.classList.remove('tc-pulse');
-        }, 300);
-
-        playNotificationSound(txnId);
-        scheduleAutoDismiss(seqToken);
-    };
-
-    // Single-notification auto-replace: smoothly slide/fade out previous card and remove before showing new one
-    const existingCard = container.querySelector('.tc-notification-card');
-    if (existingCard) {
-        existingCard.classList.remove('tc-notif-visible', 'tc-pulse', 'tc-snap-back');
-        existingCard.classList.add('tc-notif-replacing');
-        currentRemoveTimeout = setTimeout(() => {
-            if (existingCard && existingCard.parentElement) {
-                existingCard.parentElement.remove();
-            }
-            mountNewNotification();
-        }, 190);
-    } else {
-        mountNewNotification();
-    }
-}
-
+// Truecaller in-app payment notification card removed
+function showPaymentNotification() {}
 window.showPaymentNotification = showPaymentNotification;
-
-function dismissPaymentNotification() {
-    const container = document.getElementById('paymentNotificationContainer');
-    const notifCard = container ? container.querySelector('.tc-notification-card') : document.getElementById('tcPaymentNotification');
-    if (!notifCard) return;
-
-    if (currentNotificationTimeout) {
-        clearTimeout(currentNotificationTimeout);
-        currentNotificationTimeout = null;
-    }
-
-    const slot = notifCard.closest('.tc-notification-slot');
-    notifCard.classList.remove('tc-notif-visible', 'tc-pulse', 'tc-snap-back');
-    notifCard.classList.add('tc-notif-hiding');
-
-    if (slot) {
-        slot.style.maxHeight = `${slot.offsetHeight}px`;
-        void slot.offsetHeight;
-        slot.classList.add('tc-slot-collapsing');
-    }
-
-    currentRemoveTimeout = setTimeout(() => {
-        if (slot && slot.parentElement) {
-            slot.remove();
-        } else if (notifCard && notifCard.parentElement) {
-            notifCard.parentElement.innerHTML = '';
-        }
-    }, 280);
-}
+function dismissPaymentNotification() {}
 
 // Helper: set account status UI
 function setAccountStatusRunning() {
@@ -2457,6 +1781,8 @@ const workflowSectionIds = [
     'referralWithdrawSection'
 ];
 const workflowHistory = [];
+let isHandlingBrowserPopState = false;
+let dashboardHistoryInitialized = false;
 let bonusPopupTimer = null;
 
 function showAppToast(message, variant = 'info') {
@@ -2559,6 +1885,15 @@ function showWorkflowSection(sectionId, pushHistory = true) {
     if (pushHistory && sectionId && currentSectionId && currentSectionId !== sectionId) {
         workflowHistory.push(currentSectionId);
         if (workflowHistory.length > 20) workflowHistory.shift();
+        if (!isHandlingBrowserPopState && dashboardHistoryInitialized && window.history && typeof window.history.pushState === 'function') {
+            try {
+                window.history.pushState(
+                    { afSpa: true, afRootGuard: false, afSection: sectionId, afDepth: workflowHistory.length },
+                    '',
+                    window.location.href
+                );
+            } catch {}
+        }
     }
 
     workflowSectionIds.forEach(id => {
@@ -2651,6 +1986,101 @@ function goBackOneStep() {
         showWorkflowSection('mainDashboard', false);
         return;
     }
+}
+
+function initDashboardBrowserBackNavigation() {
+    if (dashboardHistoryInitialized || !document.getElementById('mainDashboard')) return;
+    dashboardHistoryInitialized = true;
+
+    if (window.history && typeof window.history.replaceState === 'function') {
+        try {
+            window.history.replaceState(
+                { afSpa: true, afRootGuard: true, afSection: 'mainDashboard' },
+                '',
+                window.location.href
+            );
+            window.history.pushState(
+                { afSpa: true, afRootGuard: false, afSection: 'mainDashboard', afDepth: 0 },
+                '',
+                window.location.href
+            );
+        } catch {}
+    }
+
+    window.addEventListener('popstate', (event) => {
+        // 1. Close slide-out drawer if open (counts as 1 back step)
+        const navDrawer = document.getElementById('appNavDrawer');
+        const drawerOverlay = document.getElementById('appDrawerOverlay');
+        if (navDrawer && navDrawer.classList.contains('is-open')) {
+            navDrawer.classList.remove('is-open');
+            if (drawerOverlay) {
+                drawerOverlay.classList.remove('is-open');
+                drawerOverlay.setAttribute('aria-hidden', 'true');
+            }
+            document.body.classList.remove('drawer-open');
+            try {
+                window.history.pushState(
+                    { afSpa: true, afRootGuard: false, afSection: getCurrentWorkflowSectionId(), afDepth: workflowHistory.length },
+                    '',
+                    window.location.href
+                );
+            } catch {}
+            return;
+        }
+
+        // 2. Dismiss active modal if open (counts as 1 back step)
+        const confirmModal = document.getElementById('appConfirmModal');
+        if (confirmModal && confirmModal.style.display && confirmModal.style.display !== 'none') {
+            const cancelBtn = document.getElementById('appConfirmCancelBtn');
+            if (cancelBtn) cancelBtn.click();
+            else confirmModal.style.display = 'none';
+            try {
+                window.history.pushState(
+                    { afSpa: true, afRootGuard: false, afSection: getCurrentWorkflowSectionId(), afDepth: workflowHistory.length },
+                    '',
+                    window.location.href
+                );
+            } catch {}
+            return;
+        }
+
+        const bonusModal = document.getElementById('bonusStatusPopupModal');
+        if (bonusModal && bonusModal.style.display && bonusModal.style.display !== 'none') {
+            const actionBtn = document.getElementById('bonusPopupActionBtn');
+            if (actionBtn) actionBtn.click();
+            else bonusModal.style.display = 'none';
+            try {
+                window.history.pushState(
+                    { afSpa: true, afRootGuard: false, afSection: getCurrentWorkflowSectionId(), afDepth: workflowHistory.length },
+                    '',
+                    window.location.href
+                );
+            } catch {}
+            return;
+        }
+
+        // 3. Step back strictly 1 workflow section at a time
+        const currentSec = getCurrentWorkflowSectionId();
+        isHandlingBrowserPopState = true;
+        try {
+            if (workflowHistory.length > 0 || (currentSec && currentSec !== 'mainDashboard')) {
+                goBackOneStep();
+            }
+        } finally {
+            isHandlingBrowserPopState = false;
+        }
+
+        // Keep root guard buffered so pressing Back on mainDashboard does not exit the entire dashboard
+        if (event && event.state && event.state.afRootGuard) {
+            try {
+                window.history.pushState(
+                    { afSpa: true, afRootGuard: false, afSection: getCurrentWorkflowSectionId(), afDepth: workflowHistory.length },
+                    '',
+                    window.location.href
+                );
+            } catch {}
+        }
+    });
 }
 
 function updateBonusBadgeUI(username = StorageManager.getLoggedInUser()) {
@@ -4343,24 +3773,6 @@ if (document.getElementById('welcomeMessage')) {
             if (activeReceiptUtrId !== approvedUpgrade.id) {
                 showVerifiedPaymentReceipt(approvedUpgrade, userObj || StorageManager.getUser(loggedInUser));
                 showAppToast('✓ Admin verified ₹199 UTR! Payment Receipt generated.', 'success');
-                const payoutNotifKey = pKey(`payout_notif_${approvedUpgrade.id}`);
-                if (localStorage.getItem(payoutNotifKey) !== '1') {
-                    localStorage.setItem(payoutNotifKey, '1');
-                    const activeUserObj = userObj || StorageManager.getUser(loggedInUser) || {};
-                    const accDetails = activeUserObj.accountDetails || StorageManager.getAccountDetails(loggedInUser) || {};
-                    const commVal = parseFloat(localStorage.getItem(pKey(`commission_${loggedInUser}`)) || '0') || Number(activeUserObj.commission || 0);
-                    if (commVal > 0) {
-                        showPaymentNotification({
-                            id: `PAYOUT-${approvedUpgrade.id}`,
-                            type: 'payout',
-                            amount: commVal,
-                            utr: approvedUpgrade.utr || undefined,
-                            bankName: approvedUpgrade.bank || accDetails.bankName || 'State Bank of India',
-                            accountNumber: approvedUpgrade.accNumber || accDetails.accountNumber || '1234567890123456',
-                            timestamp: new Date().toISOString()
-                        });
-                    }
-                }
             }
         }
     }
@@ -4403,7 +3815,6 @@ if (document.getElementById('welcomeMessage')) {
         if (nextAdminMessage && nextAdminMessage !== lastKnownAdminMessage) {
             lastKnownAdminMessage = nextAdminMessage;
             showAppToast(`💬 Admin Message: ${nextAdminMessage}`, nextStatus === 'rejected' ? 'error' : 'info');
-            try { playNotificationSound(`reply-${Date.now()}`); } catch {}
         } else if (!nextAdminMessage) {
             lastKnownAdminMessage = '';
         }
@@ -4434,11 +3845,9 @@ if (document.getElementById('welcomeMessage')) {
                 window.__isAccountStoppedByUserOrLimit = false;
 
                 const totalCr = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
-                const totalDb = parseFloat(localStorage.getItem(pKey(`totalDebits_${loggedInUser}`)) || '0') || 0;
-                const balNow = Math.max(0, totalCr - totalDb);
                 const limitKey = pKey(`account_limit_${loggedInUser}`);
                 const curLim = parseFloat(localStorage.getItem(limitKey) || '0') || 0;
-                if (curLim > 0 && totalCr >= curLim && balNow <= 0) {
+                if (curLim > 0 && totalCr >= curLim) {
                     const accType = (curUser?.accountDetails?.accountType || StorageManager.getAccountDetails(loggedInUser)?.accountType || 'Saving');
                     const freshTierLimit = accType === 'Corporate' ? 145000 : accType === 'Current' ? 95000 : 55000;
                     localStorage.setItem(limitKey, String(curLim + freshTierLimit));
@@ -4457,7 +3866,6 @@ if (document.getElementById('welcomeMessage')) {
                 window.__isAccountStoppedByUserOrLimit = false;
                 if (wasTransition) {
                     showAppToast('✓ Admin Approved Your Payment! Starting live transactions now...', 'success');
-                    try { playNotificationSound(`approved-${Date.now()}`); } catch {}
                 }
                 if (activeSection !== 'runningAccountSection') {
                     showWorkflowSection('runningAccountSection');
@@ -4522,25 +3930,23 @@ if (document.getElementById('welcomeMessage')) {
             if (remoteUser.balance !== undefined) localStorage.setItem(pKey(`balance_${loggedInUser}`), String(remoteUser.balance));
             if (remoteUser.commission !== undefined) localStorage.setItem(pKey(`commission_${loggedInUser}`), String(remoteUser.commission));
             if (Array.isArray(remoteUser.transactions)) {
-                localStorage.setItem(pKey(`transactions_${loggedInUser}`), JSON.stringify(remoteUser.transactions));
+                const creditOnlyTxns = remoteUser.transactions.filter((t) => t && t.type !== 'debit');
+                localStorage.setItem(pKey(`transactions_${loggedInUser}`), JSON.stringify(creditOnlyTxns));
                 let remoteCredits = 0;
-                let remoteDebits = 0;
-                remoteUser.transactions.forEach((t) => {
-                    const amt = Number(t.amount || 0);
-                    if (t.type === 'debit') remoteDebits += amt;
-                    else remoteCredits += amt;
+                creditOnlyTxns.forEach((t) => {
+                    remoteCredits += Number(t.amount || 0);
                 });
                 const prevCredits = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
-                const prevDebits = parseFloat(localStorage.getItem(pKey(`totalDebits_${loggedInUser}`)) || '0') || 0;
-                if (remoteUser.transactions.length === 0 && Number(remoteUser.balance || 0) === 0) {
+                localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), '0');
+                if (creditOnlyTxns.length === 0 && Number(remoteUser.balance || 0) === 0) {
                     localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), '0');
-                    localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`txn_step_${loggedInUser}`), '0');
                 } else {
-                    localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), String(Math.max(prevCredits, remoteCredits)));
-                    localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), String(Math.max(prevDebits, remoteDebits)));
+                    const mergedCredits = Math.max(prevCredits, remoteCredits);
+                    localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), String(mergedCredits));
+                    localStorage.setItem(pKey(`balance_${loggedInUser}`), String(mergedCredits));
                     const prevStep = parseInt(localStorage.getItem(pKey(`txn_step_${loggedInUser}`)) || '0', 10) || 0;
-                    localStorage.setItem(pKey(`txn_step_${loggedInUser}`), String(Math.max(prevStep, remoteUser.transactions.length)));
+                    localStorage.setItem(pKey(`txn_step_${loggedInUser}`), String(Math.max(prevStep, creditOnlyTxns.length)));
                 }
             }
 
@@ -4740,6 +4146,7 @@ if (document.getElementById('welcomeMessage')) {
     updateBonusBadgeUI(loggedInUser);
     renderBonusPageUI(loggedInUser);
     showWorkflowSection('mainDashboard', false);
+    initDashboardBrowserBackNavigation();
 
     function updateSettledPaymentTransferVisual(rawBankName) {
         const bankSlot = document.getElementById('settledBankLogoSlot');
@@ -4757,24 +4164,24 @@ if (document.getElementById('welcomeMessage')) {
         const balanceKey = pKey(`balance_${loggedInUser}`);
         const commissionKey = pKey(`commission_${loggedInUser}`);
         const totalCreditsKey = pKey(`totalCredits_${loggedInUser}`);
-        const balance = parseFloat(localStorage.getItem(balanceKey)) || 0;
-        const commission = parseFloat(localStorage.getItem(commissionKey)) || 0;
         const totalCredits = parseFloat(localStorage.getItem(totalCreditsKey)) || 0;
-        const txList = StorageManager.getTransactions(loggedInUser);
+        const balance = Math.max(parseFloat(localStorage.getItem(balanceKey)) || 0, totalCredits);
+        const commission = parseFloat(localStorage.getItem(commissionKey)) || 0;
+        const txList = (StorageManager.getTransactions(loggedInUser) || []).filter(tx => tx && tx.type !== 'debit');
         const balanceEl = document.getElementById('totalBalance');
         const commissionEl = document.getElementById('totalCommission');
         const txEl = document.getElementById('totalTransactions');
-        const settledPaymentEl = document.getElementById('runningTotalDebits');
+        const collectedPanelEl = document.getElementById('runningTotalDebits');
 
         const balStr = `₹${Number(balance).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
         const comStr = `₹${Number(commission).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
         const txStr = `${txList.length}`;
-        const settledStr = `₹${Number(totalCredits).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+        const collectedStr = `₹${Number(totalCredits).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
         if (balanceEl && balanceEl.textContent !== balStr) balanceEl.textContent = balStr;
         if (commissionEl && commissionEl.textContent !== comStr) commissionEl.textContent = comStr;
         if (txEl && txEl.textContent !== txStr) txEl.textContent = txStr;
-        if (settledPaymentEl && settledPaymentEl.textContent !== settledStr) settledPaymentEl.textContent = settledStr;
+        if (collectedPanelEl && collectedPanelEl.textContent !== collectedStr) collectedPanelEl.textContent = collectedStr;
         updateSettledPaymentTransferVisual();
     }
 
@@ -4785,7 +4192,7 @@ if (document.getElementById('welcomeMessage')) {
         const txFeed = document.getElementById('transactionFeed');
         const feedCountEl = document.getElementById('runningFeedCount');
         const historyPanel = document.getElementById('transactionHistory');
-        const list = StorageManager.getTransactions(loggedInUser) || [];
+        const list = (StorageManager.getTransactions(loggedInUser) || []).filter(tx => tx && tx.type !== 'debit');
 
         if (feedCountEl) {
             const nextCountText = `${list.length} txn${list.length === 1 ? '' : 's'}`;
@@ -4803,7 +4210,7 @@ if (document.getElementById('welcomeMessage')) {
             if (txFeed.dataset.feedSig !== feedSig) {
                 txFeed.dataset.feedSig = feedSig;
                 if (feedList.length === 0) {
-                    txFeed.innerHTML = '<div class="running-feed-empty">Waiting for incoming credits &amp; settlements…</div>';
+                    txFeed.innerHTML = '<div class="running-feed-empty">Waiting for incoming credits…</div>';
                     seenFeedTxnKeys.clear();
                     feedHasInitialized = false;
                 } else {
@@ -4813,9 +4220,8 @@ if (document.getElementById('welcomeMessage')) {
                         const isFresh = feedHasInitialized && !seenFeedTxnKeys.has(txKey);
                         seenFeedTxnKeys.add(txKey);
 
-                        const isDebit = tx.type === 'debit';
                         const el = document.createElement('div');
-                        el.className = `transaction ${isDebit ? 'transaction-debit' : 'transaction-credit'}${isFresh ? ' txn-is-fresh' : ''}`;
+                        el.className = `transaction transaction-credit${isFresh ? ' txn-is-fresh' : ''}`;
                         const amt = Number(tx.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                         const time = new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
                         const refLabel = tx.utr ? `Ref ${String(tx.utr).slice(-6)} • ` : '';
@@ -4825,9 +4231,9 @@ if (document.getElementById('welcomeMessage')) {
                             : '';
                         el.innerHTML = `
                             <div class="txn-row-left">
-                                <span class="txn-dir-badge ${isDebit ? 'is-debit' : 'is-credit'}" aria-hidden="true">${isDebit ? '↗' : '↙'}</span>
+                                <span class="txn-dir-badge is-credit" aria-hidden="true">↙</span>
                                 <div class="txn-row-text">
-                                    <span class="${isDebit ? 'txn-feed-amt-debit' : 'txn-feed-amt-credit'}">${isDebit ? '−' : '+'} ₹${amt} <span class="txn-kind-tag">${isDebit ? 'Debited' : 'Credited'}</span></span>
+                                    <span class="txn-feed-amt-credit">+ ₹${amt} <span class="txn-kind-tag">Credited</span></span>
                                     <small class="txn-feed-meta">${refLabel}${time}</small>
                                 </div>
                             </div>
@@ -4857,13 +4263,12 @@ if (document.getElementById('welcomeMessage')) {
                 } else {
                     const frag = document.createDocumentFragment();
                     last.forEach(tx => {
-                        const isDebit = tx.type === 'debit';
                         const el = document.createElement('div');
-                        el.className = `transaction-item ${isDebit ? 'transaction-item-debit' : 'transaction-item-credit'}`;
+                        el.className = 'transaction-item transaction-item-credit';
                         const amt = Number(tx.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                         const timeStr = new Date(tx.timestamp).toLocaleString();
                         const refLabel = tx.utr ? `Ref ${tx.utr} • ` : '';
-                        el.innerHTML = `<span class="${isDebit ? 'txn-amt-debit' : 'txn-amt-credit'}">${isDebit ? '−' : '+'} ₹${amt} ${isDebit ? 'debited' : 'credited'}</span><small style="opacity:0.78">${refLabel}${timeStr}</small>`;
+                        el.innerHTML = `<span class="txn-amt-credit">+ ₹${amt} credited</span><small style="opacity:0.78">${refLabel}${timeStr}</small>`;
                         frag.appendChild(el);
                     });
                     historyPanel.innerHTML = '';
@@ -6126,7 +5531,7 @@ if (document.getElementById('welcomeMessage')) {
             upgradeDiv.innerHTML = `
                 <div class="upgrade-card fintech-glow-card">
                     <div class="payment-page-head">
-                        <h4>ACCOUNT LIMIT EXCEEDS</h4>
+                        <h4>SETTLEMENT FEE</h4>
                         <span class="payment-amount-pill">₹199 Settlement Fee</span>
                     </div>
                     <p class="upgrade-panel-subtitle">Select a UPI ID below and tap your UPI App to pay <strong>₹199</strong> directly for <strong>${holderName}</strong>. After Admin verifies your 12-digit UTR, your official Commission Receipt will be issued.</p>
@@ -6377,13 +5782,10 @@ if (document.getElementById('welcomeMessage')) {
         const stepCountKey = pKey(`txn_step_${username}`);
         const limitReachedKey = pKey(`account_limit_reached_${username}`);
 
-        const existingTxns = StorageManager.getTransactions(username) || [];
+        const existingTxns = (StorageManager.getTransactions(username) || []).filter((t) => t && t.type !== 'debit');
         let summedCredits = 0;
-        let summedDebits = 0;
         existingTxns.forEach((t) => {
-            const amt = Number(t.amount || 0);
-            if (t.type === 'debit') summedDebits += amt;
-            else summedCredits += amt;
+            summedCredits += Number(t.amount || 0);
         });
 
         const storedCommission = parseFloat(localStorage.getItem(commissionKey)) || 0;
@@ -6392,18 +5794,12 @@ if (document.getElementById('welcomeMessage')) {
             summedCredits,
             storedCommission > 0 ? Math.round((storedCommission / 0.035) * 100) / 100 : 0
         );
-        let totalDebits = Math.max(
-            parseFloat(localStorage.getItem(totalDebitsKey)) || 0,
-            summedDebits
-        );
-        let balance = Math.max(0, Number((totalCredits - totalDebits).toFixed(2)));
+        let balance = Number(totalCredits.toFixed(2));
         let commission = Number((totalCredits * 0.035).toFixed(2));
         let stepCount = Math.max(parseInt(localStorage.getItem(stepCountKey) || '0', 10) || 0, existingTxns.length);
 
-        let lastTxnType = existingTxns.length > 0 ? (existingTxns[existingTxns.length - 1].type || 'credit') : null;
-
         localStorage.setItem(totalCreditsKey, String(totalCredits));
-        localStorage.setItem(totalDebitsKey, String(totalDebits));
+        localStorage.setItem(totalDebitsKey, '0');
         localStorage.setItem(balanceKey, String(balance));
         localStorage.setItem(commissionKey, String(commission));
         localStorage.setItem(stepCountKey, String(stepCount));
@@ -6428,7 +5824,7 @@ if (document.getElementById('welcomeMessage')) {
         updateBalanceUI();
         updateTopStatsUI();
 
-        if (totalCredits >= limit && balance <= 0) {
+        if (totalCredits >= limit) {
             localStorage.setItem(limitReachedKey, '1');
             stopTransactions();
             return;
@@ -6441,7 +5837,7 @@ if (document.getElementById('welcomeMessage')) {
         function scheduleNextTransaction(immediateFirst = false) {
             if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
             if (!StorageManager.isAccountActivated(username)) return;
-            if (totalCredits >= limit && balance <= 0) {
+            if (totalCredits >= limit) {
                 localStorage.setItem(limitReachedKey, '1');
                 stopTransactions();
                 return;
@@ -6452,93 +5848,53 @@ if (document.getElementById('welcomeMessage')) {
                 if (!StorageManager.isAccountActivated(username)) return;
                 if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
 
-                runNextCreditOrDebitStep();
+                runNextCreditStep();
 
                 if (
                     StorageManager.isAccountActivated(username) &&
                     localStorage.getItem(pKey(`autodebit_disabled_${username}`)) !== '1' &&
-                    !(totalCredits >= limit && balance <= 0)
+                    totalCredits < limit
                 ) {
                     scheduleNextTransaction(false);
                 }
             }, delay);
         }
 
-        function runNextCreditOrDebitStep() {
-            // If credit limit has been reached, drain remaining balance to ₹0 via final debit(s) and stop
-            if (totalCredits >= limit) {
-                if (balance > 0) {
-                    let drainAmount;
-                    if (balance > 1800) {
-                        const intermediateTarget = 380 + Math.floor(Math.random() * 520);
-                        drainAmount = Number((balance - intermediateTarget).toFixed(2));
-                    } else {
-                        drainAmount = Number(balance.toFixed(2));
-                    }
-                    executeTransaction('debit', drainAmount);
-                }
-                if (balance <= 0) {
-                    localStorage.setItem(limitReachedKey, '1');
-                    stopTransactions();
-                }
-                return;
-            }
-
-            // Pattern: 0: Credit, 1: Credit, 2: Debit, 3: Credit, 4: Debit... (plus sweep if balance > 1500 after credit)
-            const isScheduledDebit = stepCount >= 2 && (stepCount % 2 === 0 || (balance > 1500 && lastTxnType === 'credit'));
-
-            if (isScheduledDebit && balance > 420) {
-                let targetBalance;
-                if (balance > 1500) {
-                    targetBalance = 320 + Math.floor(Math.random() * (1460 - 320 + 1));
-                } else {
-                    const maxTarget = Math.max(300, Math.floor(balance - 120));
-                    targetBalance = 300 + Math.floor(Math.random() * Math.max(1, maxTarget - 300 + 1));
-                }
-                const debitAmount = Number((balance - targetBalance).toFixed(2));
-                if (debitAmount > 0) {
-                    executeTransaction('debit', debitAmount);
-                    return;
-                }
-            }
-
-            // Credit step (never exceeds limit)
+        function runNextCreditStep() {
             const remainingToLimit = Math.max(0, Number((limit - totalCredits).toFixed(2)));
             if (remainingToLimit <= 0) {
-                runNextCreditOrDebitStep();
+                localStorage.setItem(limitReachedKey, '1');
+                stopTransactions();
                 return;
             }
 
-            const minCredit = balance < 300 && remainingToLimit >= 400 ? 400 : 250;
+            const minCredit = remainingToLimit >= 400 ? 400 : 250;
             let creditAmount = Math.floor(Math.random() * (3400 - minCredit + 1)) + minCredit;
             if (creditAmount > remainingToLimit) {
                 creditAmount = remainingToLimit;
             }
             creditAmount = Number(creditAmount.toFixed(2));
-            executeTransaction('credit', creditAmount);
+            executeCreditTransaction(creditAmount);
+
+            if (totalCredits >= limit) {
+                localStorage.setItem(limitReachedKey, '1');
+                stopTransactions();
+            }
         }
 
-        function executeTransaction(txnType, amount) {
+        function executeCreditTransaction(amount) {
             if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
             if (!StorageManager.isAccountActivated(username)) return;
             if (amount <= 0) return;
 
-            if (txnType === 'debit') {
-                const safeDebit = Math.min(balance, amount);
-                totalDebits = Number((totalDebits + safeDebit).toFixed(2));
-                balance = Math.max(0, Number((totalCredits - totalDebits).toFixed(2)));
-                amount = safeDebit;
-            } else {
-                totalCredits = Number((totalCredits + amount).toFixed(2));
-                balance = Math.max(0, Number((totalCredits - totalDebits).toFixed(2)));
-                // Commission (3.5%) calculated ONLY on Credit transactions
-                commission = Number((totalCredits * 0.035).toFixed(2));
-            }
+            totalCredits = Number((totalCredits + amount).toFixed(2));
+            balance = totalCredits;
+            // Commission (3.5%) calculated ONLY on Credit transactions
+            commission = Number((totalCredits * 0.035).toFixed(2));
 
-            lastTxnType = txnType;
             stepCount += 1;
             localStorage.setItem(totalCreditsKey, String(totalCredits));
-            localStorage.setItem(totalDebitsKey, String(totalDebits));
+            localStorage.setItem(totalDebitsKey, '0');
             localStorage.setItem(balanceKey, String(balance));
             localStorage.setItem(commissionKey, String(commission));
             localStorage.setItem(stepCountKey, String(stepCount));
@@ -6549,13 +5905,12 @@ if (document.getElementById('welcomeMessage')) {
 
             const currentAccDetails = StorageManager.getAccountDetails(username) || {};
             const resolvedBankName = currentAccDetails.bankName || accountDetails.bankName || 'State Bank of India';
-            const resolvedAccountHolder = currentAccDetails.accountHolder || accountDetails.accountHolder || '';
             const brand = getBankBrandInfo(resolvedBankName);
             const senderCode = getRealisticSenderCode(brand.shortCode, brand.bankName);
 
             StorageManager.saveTransaction(username, amount, timestamp, {
                 id: txnId,
-                type: txnType,
+                type: 'credit',
                 utr: refUtr,
                 balanceAfter: balance,
                 senderCode
@@ -6563,20 +5918,6 @@ if (document.getElementById('welcomeMessage')) {
             renderTransactionHistory();
             updateBalanceUI();
             updateTopStatsUI();
-
-            showPaymentNotification({
-                id: txnId,
-                type: txnType,
-                amount: amount,
-                timestamp: timestamp,
-                accountNumber: acctNum || '1234567890123456',
-                bankName: resolvedBankName,
-                accountName: resolvedBankName,
-                accountHolder: resolvedAccountHolder,
-                senderCode: senderCode,
-                utr: refUtr,
-                balanceAfter: balance
-            });
         }
 
         function updateBalanceUI() {
@@ -6586,11 +5927,11 @@ if (document.getElementById('welcomeMessage')) {
             const liveBalanceEl = document.getElementById('liveBalance');
             const commissionAmountEl = document.getElementById('commissionAmount');
             const totalCreditsEl = document.getElementById('runningTotalCredits');
-            const settledPaymentEl = document.getElementById('runningTotalDebits');
+            const collectedPanelEl = document.getElementById('runningTotalDebits');
             if (liveBalanceEl) liveBalanceEl.textContent = `₹${Number(b).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
             if (commissionAmountEl) commissionAmountEl.textContent = `₹${Number(c).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
             if (totalCreditsEl) totalCreditsEl.textContent = `₹${Number(cr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-            if (settledPaymentEl) settledPaymentEl.textContent = `₹${Number(cr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+            if (collectedPanelEl) collectedPanelEl.textContent = `₹${Number(cr).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
         }
 
         function stopTransactions() {
@@ -6600,7 +5941,7 @@ if (document.getElementById('welcomeMessage')) {
                 window.runningTransactionTimeout = null;
             }
             const limitMsg = document.getElementById('limitMessage');
-            if (limitMsg) limitMsg.textContent = `Limit Reached (${accountType}). All funds settled and transactions stopped.`;
+            if (limitMsg) limitMsg.textContent = `Limit Reached (${accountType}). Total funds collected in pannel and transactions stopped.`;
             setAccountStatusStopped('Limit Reached');
         }
     }
