@@ -65,6 +65,10 @@ interface UserRecord {
   referralCode?: string;
   referredByCode?: string;
   referredBy?: string;
+  runStopped?: boolean;
+  runStopReason?: string;
+  runLimit?: number;
+  runCycleVersion?: number;
 }
 
 interface UtrRecord {
@@ -214,6 +218,10 @@ function ensureUserRecord(username: string, partial?: Partial<UserRecord>): User
       balance: Number(partial?.balance || 0),
       commission: Number(partial?.commission || 0),
       transactions: Array.isArray(partial?.transactions) ? partial!.transactions : [],
+      runStopped: Boolean(partial?.runStopped),
+      runStopReason: String(partial?.runStopReason || '').slice(0, 48),
+      runLimit: Number(partial?.runLimit || 0),
+      runCycleVersion: Math.floor(Number(partial?.runCycleVersion || 0)),
     };
   } else if (partial) {
     const existing = db.users[username];
@@ -228,8 +236,49 @@ function ensureUserRecord(username: string, partial?: Partial<UserRecord>): User
         existing.activationStatus = 'approved';
       }
     }
+    const curVer = Math.floor(Number(existing.runCycleVersion || 0));
+    const incVer = Math.floor(Number(partial.runCycleVersion || 0));
+    if (incVer > curVer) {
+      existing.runCycleVersion = incVer;
+      existing.runStopped = Boolean(partial.runStopped);
+      existing.runStopReason = existing.runStopped ? String(partial.runStopReason || '').slice(0, 48) : '';
+      if (partial.runLimit !== undefined && Number(partial.runLimit) >= 0) {
+        existing.runLimit = Number(partial.runLimit);
+      }
+    } else if (incVer === curVer) {
+      if (partial.runStopped === true) {
+        existing.runStopped = true;
+        existing.runStopReason = String(partial.runStopReason || existing.runStopReason || '').slice(0, 48);
+      }
+      if (partial.runLimit !== undefined && Number(partial.runLimit) > 0 && (!existing.runLimit || Number(existing.runLimit) <= 0)) {
+        existing.runLimit = Number(partial.runLimit);
+      }
+    }
   }
   return db.users[username];
+}
+
+function computeFreshTierAllowance(accountType?: string): number {
+  const t = String(accountType || 'Saving');
+  if (t === 'Corporate') return Math.floor(Math.random() * (190000 - 140000 + 1)) + 140000;
+  if (t === 'Current') return Math.floor(Math.random() * (140000 - 90000 + 1)) + 90000;
+  return Math.floor(Math.random() * (70000 - 50000 + 1)) + 50000;
+}
+
+function unlockNewRunCycleOnServer(userObj: UserRecord) {
+  const prevVersion = Math.floor(Number(userObj.runCycleVersion || 0));
+  const nextVersion = prevVersion + 1;
+  const curBal = Math.max(0, Number(userObj.balance || 0));
+  const prevLim = Math.max(0, Number(userObj.runLimit || 0));
+  const allowance = computeFreshTierAllowance(userObj.accountDetails?.accountType);
+  const nextLimit =
+    curBal > 0 || (prevLim > 0 && curBal >= prevLim)
+      ? Math.round((Math.max(curBal, prevLim) + allowance) * 100) / 100
+      : allowance;
+  userObj.runStopped = false;
+  userObj.runStopReason = '';
+  userObj.runCycleVersion = nextVersion;
+  userObj.runLimit = nextLimit;
 }
 
 function pushActivityLog(
@@ -805,10 +854,20 @@ async function startServer() {
         existingStatusLower.includes('receipt') ||
         existingStatusLower.includes('activated'));
 
+    const isUpgrade199 =
+      actionStr === 'upgrade_utr' ||
+      Number(record?.amount) === 199 ||
+      typeStr.includes('199') ||
+      typeStr.includes('upgrade');
+
     if (!isBonus && !isReferral && !alreadyResolvedUtr) {
       user.activated = false;
       user.activationStatus = 'pending_approval';
       user.rejectionMessage = '';
+      if (isUpgrade199) {
+        user.runStopped = true;
+        user.runStopReason = user.runStopReason || 'withdraw_clicked';
+      }
     }
     if (activationCode) {
       user.activationCode = String(activationCode);
@@ -871,10 +930,21 @@ async function startServer() {
     user.activationStatus = 'approved';
     user.rejectionMessage = '';
     if (activationCode) user.activationCode = String(activationCode);
+    if (!user.runStopped && Math.floor(Number(user.runCycleVersion || 0)) === 0) {
+      unlockNewRunCycleOnServer(user);
+    }
 
     pushActivityLog(uname, 'activation', `Account activated with verification code. Transaction engine started.`, 'activation', 'success');
     saveDatabase(db);
-    broadcastServerEvent('activation', { username: uname, activated: true, activationStatus: 'approved' });
+    broadcastServerEvent('activation', {
+      username: uname,
+      activated: true,
+      activationStatus: 'approved',
+      runStopped: Boolean(user.runStopped),
+      runStopReason: user.runStopReason || '',
+      runLimit: Number(user.runLimit || 0),
+      runCycleVersion: Number(user.runCycleVersion || 0),
+    });
     return res.json({ success: true, user });
   });
 
@@ -929,6 +999,63 @@ async function startServer() {
     return res.json({ success: true });
   });
 
+  app.post('/api/users/run-state', (req: Request, res: Response) => {
+    const { username, runStopped, runStopReason, runLimit, runCycleVersion, resetBalances } = req.body || {};
+    const uname = String(username || '').trim();
+    if (!uname || uname === 'demo') return res.status(400).json({ success: false });
+
+    const user = ensureUserRecord(uname);
+    const incomingVersion = Math.floor(Number(runCycleVersion ?? user.runCycleVersion ?? 0));
+    const currentVersion = Math.floor(Number(user.runCycleVersion || 0));
+
+    if (incomingVersion < currentVersion) {
+      return res.json({ success: true, user });
+    }
+
+    if (incomingVersion > currentVersion) {
+      user.runCycleVersion = incomingVersion;
+      user.runStopped = Boolean(runStopped);
+      user.runStopReason = user.runStopped ? String(runStopReason || '').slice(0, 48) : '';
+      if (runLimit !== undefined && Number(runLimit) >= 0) {
+        user.runLimit = Number(runLimit);
+      }
+    } else {
+      if (runStopped === true) {
+        user.runStopped = true;
+        user.runStopReason = String(runStopReason || user.runStopReason || 'limit_reached').slice(0, 48);
+      }
+      if (runLimit !== undefined && Number(runLimit) > 0 && (!user.runLimit || Number(user.runLimit) <= 0)) {
+        user.runLimit = Number(runLimit);
+      }
+    }
+
+    if (resetBalances === true) {
+      user.balance = 0;
+      user.commission = 0;
+      user.transactions = [];
+    }
+
+    if (runStopped === true) {
+      const reasonLabel =
+        user.runStopReason === 'withdraw_clicked'
+          ? 'User clicked Withdraw — transactions locked until Admin re-approval'
+          : user.runStopReason === 'receipt_settled'
+          ? 'Official commission receipt acknowledged — run settled and stopped'
+          : 'Account one-time limit reached — transactions locked until Admin re-approval';
+      pushActivityLog(uname, 'run_stopped', reasonLabel, 'security', 'info');
+    }
+
+    saveDatabase(db);
+    broadcastServerEvent('run_state_updated', {
+      username: uname,
+      runStopped: Boolean(user.runStopped),
+      runStopReason: user.runStopReason || '',
+      runLimit: Number(user.runLimit || 0),
+      runCycleVersion: Number(user.runCycleVersion || 0),
+    });
+    return res.json({ success: true, user });
+  });
+
   app.post('/api/users/remove-bank', (req: Request, res: Response) => {
     const { username } = req.body || {};
     const uname = String(username || '').trim();
@@ -943,6 +1070,10 @@ async function startServer() {
       db.users[uname].balance = 0;
       db.users[uname].commission = 0;
       db.users[uname].transactions = [];
+      db.users[uname].runStopped = false;
+      db.users[uname].runStopReason = '';
+      db.users[uname].runLimit = 0;
+      db.users[uname].runCycleVersion = 0;
     }
     pushActivityLog(uname, 'bank_removed', `User removed linked bank account and stopped autodebit.`, 'security', 'warning');
     saveDatabase(db);
@@ -1021,7 +1152,8 @@ async function startServer() {
       return res.status(401).json({ success: false, message: 'Admin authentication required.' });
     }
 
-    const { utrId, username, utrRecord, message } = req.body || {};
+    const { utrId: bodyUtrId, id: bodyAltId, username, utrRecord, message } = req.body || {};
+    const utrId = bodyUtrId || bodyAltId;
     const customMsg = String(message || '').trim().slice(0, 300);
     let utrItem = db.utrs.find((u) => u.id === utrId || u.utr === utrId);
     if (!utrItem && utrRecord && utrRecord.id) {
@@ -1052,11 +1184,19 @@ async function startServer() {
     }
 
     const targetUser = String(username || utrItem?.username || '').trim();
+    let approvedUser: UserRecord | null = null;
     if (targetUser && targetUser !== 'demo') {
       const userObj = ensureUserRecord(targetUser);
       userObj.activated = true;
       userObj.activationStatus = 'approved';
       userObj.rejectionMessage = customMsg;
+      if (isUpgrade199) {
+        userObj.runStopped = true;
+        userObj.runStopReason = userObj.runStopReason || 'withdraw_clicked';
+      } else {
+        unlockNewRunCycleOnServer(userObj);
+      }
+      approvedUser = userObj;
       pushActivityLog(targetUser, 'activation', `Admin approved UTR (${utrItem?.utr || utrId}) and activated account for @${targetUser}`, 'activation', 'success');
     }
 
@@ -1068,9 +1208,13 @@ async function startServer() {
       activated: true,
       activationStatus: 'approved',
       rejectionMessage: customMsg,
+      runStopped: Boolean(approvedUser?.runStopped),
+      runStopReason: approvedUser?.runStopReason || '',
+      runLimit: Number(approvedUser?.runLimit || 0),
+      runCycleVersion: Number(approvedUser?.runCycleVersion || 0),
     });
 
-    return res.json({ success: true, message: 'UTR Approved and user account activated!' });
+    return res.json({ success: true, user: approvedUser, message: 'UTR Approved and user account activated!' });
   });
 
   app.post('/api/admin/utr/reject', (req: Request, res: Response) => {
@@ -1137,6 +1281,8 @@ async function startServer() {
     userObj.activated = true;
     userObj.activationStatus = 'approved';
     userObj.rejectionMessage = cleanMsg;
+    let hasPending199 = false;
+    let hasPending399 = false;
     db.utrs.forEach((u) => {
       if (!u || u.username !== uname) return;
       const tLower = String(u.type || '').toLowerCase();
@@ -1144,9 +1290,17 @@ async function startServer() {
       if (tLower.includes('bonus') || tLower.includes('referral')) return;
       if (!sLower.includes('approved') && !sLower.includes('rejected') && !sLower.includes('receipt')) {
         const is199 = Number(u.amount) === 199 || tLower.includes('199') || tLower.includes('upgrade');
+        if (is199) hasPending199 = true;
+        else hasPending399 = true;
         u.status = is199 ? '✓ Approved & Receipt Generated' : '✓ Approved & Activated';
       }
     });
+    if (hasPending199 && !hasPending399) {
+      userObj.runStopped = true;
+      userObj.runStopReason = userObj.runStopReason || 'withdraw_clicked';
+    } else {
+      unlockNewRunCycleOnServer(userObj);
+    }
     pushActivityLog(uname, 'activation', `Admin approved panel for @${uname}`, 'activation', 'success');
     saveDatabase(db);
     broadcastServerEvent('admin_approve_user', {
@@ -1154,6 +1308,10 @@ async function startServer() {
       activated: true,
       activationStatus: 'approved',
       rejectionMessage: cleanMsg,
+      runStopped: Boolean(userObj.runStopped),
+      runStopReason: userObj.runStopReason || '',
+      runLimit: Number(userObj.runLimit || 0),
+      runCycleVersion: Number(userObj.runCycleVersion || 0),
     });
     return res.json({ success: true, user: userObj });
   });
@@ -1230,6 +1388,9 @@ async function startServer() {
     db.users[uname].activated = next;
     db.users[uname].activationStatus = next ? 'approved' : 'rejected';
     db.users[uname].rejectionMessage = next ? '' : 'ADMIN REJECTED YOUR PAYMENT. KINDLY PAY THE CHARGES AND RUN.';
+    if (next) {
+      unlockNewRunCycleOnServer(db.users[uname]);
+    }
     pushActivityLog(
       uname,
       'activation',
@@ -1243,6 +1404,10 @@ async function startServer() {
       activated: next,
       activationStatus: db.users[uname].activationStatus,
       rejectionMessage: db.users[uname].rejectionMessage,
+      runStopped: Boolean(db.users[uname].runStopped),
+      runStopReason: db.users[uname].runStopReason || '',
+      runLimit: Number(db.users[uname].runLimit || 0),
+      runCycleVersion: Number(db.users[uname].runCycleVersion || 0),
     });
 
     return res.json({ success: true, user: db.users[uname] });

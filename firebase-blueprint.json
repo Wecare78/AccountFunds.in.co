@@ -60,7 +60,11 @@
         "transactions": { "type": "array" },
         "referralCode": { "type": "string", "maxLength": 32 },
         "referredByCode": { "type": "string", "maxLength": 32 },
-        "referredBy": { "type": "string", "maxLength": 64 }
+        "referredBy": { "type": "string", "maxLength": 64 },
+        "runStopped": { "type": "boolean" },
+        "runStopReason": { "type": "string", "maxLength": 48 },
+        "runLimit": { "type": "number" },
+        "runCycleVersion": { "type": "number" }
       },
       "required": ["docId", "username", "password", "mobile", "mobileVerified", "registeredAt", "lastLoginAt", "loginCount", "activated", "balance", "commission"]
     },

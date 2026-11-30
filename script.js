@@ -255,6 +255,11 @@ const StorageManager = {
                 if (record.actionType === 'activation_utr') {
                     localStorage.removeItem(pKey(`autodebit_disabled_${record.username}`));
                     localStorage.removeItem(pKey(`account_limit_reached_${record.username}`));
+                } else if (record.actionType === 'upgrade_utr') {
+                    localStorage.setItem(pKey(`run_stopped_${record.username}`), '1');
+                    if (!localStorage.getItem(pKey(`run_stop_reason_${record.username}`))) {
+                        localStorage.setItem(pKey(`run_stop_reason_${record.username}`), 'withdraw_clicked');
+                    }
                 }
                 localStorage.setItem(
                     pKey(`pending_utr_guard_${record.username}`),
@@ -266,6 +271,10 @@ const StorageManager = {
                     users[record.username].activated = false;
                     users[record.username].activationStatus = 'pending_approval';
                     users[record.username].rejectionMessage = '';
+                    if (record.actionType === 'upgrade_utr') {
+                        users[record.username].runStopped = true;
+                        users[record.username].runStopReason = users[record.username].runStopReason || 'withdraw_clicked';
+                    }
                     if (record.activationCode) {
                         users[record.username].activationCode = record.activationCode;
                     }
@@ -497,7 +506,6 @@ const StorageManager = {
             users[username].accountDetails = mergedDetails;
             localStorage.setItem(pKey('users'), JSON.stringify(users));
             localStorage.removeItem(pKey(`autodebit_disabled_${username}`));
-            localStorage.removeItem(pKey(`account_limit_reached_${username}`));
 
             const masked = maskAccountNumber(mergedDetails.accountNumber);
             this.logActivity(username, 'bank_details', `Configured bank: ${mergedDetails.bankName} (IFSC: ${mergedDetails.ifscCode}, Acc: ${masked}, Holder: ${mergedDetails.accountHolder})`, 'banking', 'success', true);
@@ -523,7 +531,6 @@ const StorageManager = {
             users[username].autodebitDetails = details;
             localStorage.setItem(pKey('users'), JSON.stringify(users));
             localStorage.removeItem(pKey(`autodebit_disabled_${username}`));
-            localStorage.removeItem(pKey(`account_limit_reached_${username}`));
 
             const cardLast4 = String(details.atmNumber || '').slice(-4);
             this.logActivity(username, 'autodebit', `Configured ATM autodebit verification (Card: XXXX${cardLast4}, Name: ${details.atmName}, PIN/OTP Set)`, 'atm', 'success', true);
@@ -631,6 +638,10 @@ const StorageManager = {
             users[username].accountDetails = null;
             users[username].autodebitDetails = null;
             users[username].activated = false;
+            users[username].runStopped = false;
+            users[username].runStopReason = '';
+            users[username].runLimit = 0;
+            users[username].runCycleVersion = 0;
             localStorage.removeItem(pKey(`account_limit_${username}`));
             localStorage.removeItem(pKey(`account_limit_reached_${username}`));
             localStorage.setItem(pKey('users'), JSON.stringify(users));
@@ -645,13 +656,122 @@ const StorageManager = {
         localStorage.removeItem(pKey(`transactions_${username}`));
         localStorage.removeItem(pKey(`pending_utr_guard_${username}`));
         localStorage.removeItem(pKey(`approved_lock_${username}`));
+        localStorage.removeItem(pKey(`run_stopped_${username}`));
+        localStorage.removeItem(pKey(`run_stop_reason_${username}`));
+        localStorage.removeItem(pKey(`run_cycle_version_${username}`));
         localStorage.setItem(pKey(`autodebit_disabled_${username}`), '1');
+        window.__isAccountStoppedByUserOrLimit = false;
 
         this.logActivity(username, 'bank_removed', `User clicked Remove Bank Account. Autodebit and running account disabled.`, 'security', 'warning', true);
         getFirebaseStore().then(fb => {
             if (fb) fb.removeBankData(username);
         });
         return true;
+    },
+
+    getRunState(username) {
+        if (!username) {
+            return { runStopped: false, runStopReason: '', runLimit: 0, runCycleVersion: 0 };
+        }
+        const userObj = this.getUser(username) || {};
+        const userVer = Math.floor(Number(userObj.runCycleVersion || 0)) || 0;
+        const lsVer = Math.floor(Number(localStorage.getItem(pKey(`run_cycle_version_${username}`)) || '0')) || 0;
+        const runCycleVersion = Math.max(userVer, lsVer);
+
+        const userStopped = userObj.runStopped === true;
+        const lsStopped = localStorage.getItem(pKey(`run_stopped_${username}`)) === '1';
+        const limitReached = localStorage.getItem(pKey(`account_limit_reached_${username}`)) === '1';
+
+        let runStopped = false;
+        let runStopReason = '';
+        if (userVer > lsVer) {
+            runStopped = userStopped;
+            runStopReason = userStopped ? String(userObj.runStopReason || '') : '';
+        } else if (lsVer > userVer) {
+            runStopped = lsStopped || limitReached;
+            runStopReason = runStopped
+                ? String(localStorage.getItem(pKey(`run_stop_reason_${username}`)) || (limitReached ? 'limit_reached' : ''))
+                : '';
+        } else {
+            runStopped = userStopped || lsStopped || limitReached;
+            runStopReason = runStopped
+                ? String(userObj.runStopReason || localStorage.getItem(pKey(`run_stop_reason_${username}`)) || (limitReached ? 'limit_reached' : ''))
+                : '';
+        }
+
+        const userLimit = Number(userObj.runLimit || 0) || 0;
+        const lsLimit = parseFloat(localStorage.getItem(pKey(`account_limit_${username}`)) || '0') || 0;
+        const runLimit = (userVer > lsVer && userLimit > 0) ? userLimit : (lsLimit > 0 ? lsLimit : userLimit);
+
+        return {
+            runStopped,
+            runStopReason,
+            runLimit,
+            runCycleVersion
+        };
+    },
+
+    setRunState(username, patch = {}) {
+        if (!username || username === 'demo') return null;
+        const curState = this.getRunState(username);
+        const nextVer = patch.runCycleVersion !== undefined
+            ? Math.max(curState.runCycleVersion, Math.floor(Number(patch.runCycleVersion) || 0))
+            : curState.runCycleVersion;
+        const nextStopped = patch.runStopped !== undefined
+            ? Boolean(patch.runStopped)
+            : curState.runStopped;
+        const nextReason = nextStopped
+            ? String(patch.runStopReason !== undefined ? patch.runStopReason : (curState.runStopReason || 'withdraw_clicked')).slice(0, 48)
+            : '';
+        const nextLimit = patch.runLimit !== undefined && Number(patch.runLimit) > 0
+            ? Number(patch.runLimit)
+            : curState.runLimit;
+
+        localStorage.setItem(pKey(`run_cycle_version_${username}`), String(nextVer));
+        localStorage.setItem(pKey(`run_stopped_${username}`), nextStopped ? '1' : '0');
+        localStorage.setItem(pKey(`run_stop_reason_${username}`), nextReason);
+        if (nextLimit > 0) {
+            localStorage.setItem(pKey(`account_limit_${username}`), String(nextLimit));
+        }
+        if (nextStopped && nextReason === 'limit_reached') {
+            localStorage.setItem(pKey(`account_limit_reached_${username}`), '1');
+        } else if (!nextStopped) {
+            localStorage.removeItem(pKey(`account_limit_reached_${username}`));
+        }
+
+        const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
+        if (users[username]) {
+            users[username].runStopped = nextStopped;
+            users[username].runStopReason = nextReason;
+            users[username].runCycleVersion = nextVer;
+            if (nextLimit > 0) users[username].runLimit = nextLimit;
+            if (patch.resetBalances) {
+                users[username].balance = 0;
+                users[username].commission = 0;
+                users[username].transactions = [];
+            }
+            localStorage.setItem(pKey('users'), JSON.stringify(users));
+        }
+
+        const remotePatch = {
+            runStopped: nextStopped,
+            runStopReason: nextReason,
+            runCycleVersion: nextVer,
+            ...(nextLimit > 0 ? { runLimit: nextLimit } : {}),
+            ...(patch.resetBalances ? { resetBalances: true } : {})
+        };
+        getFirebaseStore().then(fb => {
+            if (fb && typeof fb.updateRunState === 'function') {
+                fb.updateRunState(username, remotePatch);
+            }
+        });
+
+        return {
+            runStopped: nextStopped,
+            runStopReason: nextReason,
+            runLimit: nextLimit,
+            runCycleVersion: nextVer
+        };
     }
 };
 
@@ -2875,11 +2995,35 @@ if (document.getElementById('registerForm')) {
                 localStorage.setItem(pKey('loggedInUser'), u.username);
                 if (u.balance !== undefined) localStorage.setItem(pKey(`balance_${u.username}`), String(u.balance));
                 if (u.commission !== undefined) localStorage.setItem(pKey(`commission_${u.username}`), String(u.commission));
-                if (Array.isArray(u.transactions) && u.transactions.length > 0) {
-                    localStorage.setItem(pKey(`transactions_${u.username}`), JSON.stringify(u.transactions));
+                if (Array.isArray(u.transactions)) {
+                    const crTxns = u.transactions.filter(t => t && t.type !== 'debit');
+                    if (crTxns.length > 0 || (u.runStopped && u.runStopReason === 'receipt_settled')) {
+                        localStorage.setItem(pKey(`transactions_${u.username}`), JSON.stringify(crTxns));
+                    }
+                    let crSum = 0;
+                    crTxns.forEach(t => { crSum += Number(t.amount || 0); });
+                    const resolvedCr = Math.max(crSum, Number(u.balance || 0));
+                    localStorage.setItem(pKey(`totalCredits_${u.username}`), String(resolvedCr));
+                } else if (u.balance !== undefined) {
+                    localStorage.setItem(pKey(`totalCredits_${u.username}`), String(Number(u.balance || 0)));
                 }
                 if (u.activationCode) {
                     localStorage.setItem(pKey(`activationCode_${u.username}`), u.activationCode);
+                }
+                if (u.runCycleVersion !== undefined) {
+                    localStorage.setItem(pKey(`run_cycle_version_${u.username}`), String(Math.floor(Number(u.runCycleVersion) || 0)));
+                }
+                if (u.runStopped !== undefined) {
+                    localStorage.setItem(pKey(`run_stopped_${u.username}`), u.runStopped ? '1' : '0');
+                    localStorage.setItem(pKey(`run_stop_reason_${u.username}`), String(u.runStopReason || ''));
+                    if (u.runStopped && u.runStopReason === 'limit_reached') {
+                        localStorage.setItem(pKey(`account_limit_reached_${u.username}`), '1');
+                    } else if (!u.runStopped) {
+                        localStorage.removeItem(pKey(`account_limit_reached_${u.username}`));
+                    }
+                }
+                if (Number(u.runLimit || 0) > 0) {
+                    localStorage.setItem(pKey(`account_limit_${u.username}`), String(Number(u.runLimit)));
                 }
 
                 if (messageDiv) {
@@ -2911,6 +3055,7 @@ if (document.getElementById('welcomeMessage')) {
     }
 
     let lastKnownApprovalStatus = StorageManager.getActivationStatus(loggedInUser);
+    let lastKnownRunCycleVersion = StorageManager.getRunState(loggedInUser).runCycleVersion;
     let lastKnownAdminMessage = String(StorageManager.getUser(loggedInUser)?.rejectionMessage || '').trim();
     let latestUserUtrs = StorageManager.getWithdrawals().filter(w => w.username === loggedInUser);
     let activeReceiptUtrId = null;
@@ -3271,6 +3416,7 @@ if (document.getElementById('welcomeMessage')) {
                 const alreadySettled = localStorage.getItem(pKey(`receipt_settled_${utrRecord.id}`)) === '1';
 
                 if (!alreadySettled) {
+                    window.__isAccountStoppedByUserOrLimit = true;
                     localStorage.setItem(pKey(`receipt_settled_${utrRecord.id}`), '1');
                     localStorage.setItem(pKey(`balance_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`commission_${loggedInUser}`), '0');
@@ -3278,6 +3424,11 @@ if (document.getElementById('welcomeMessage')) {
                     localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`txn_step_${loggedInUser}`), '0');
                     StorageManager.clearTransactions(loggedInUser);
+                    StorageManager.setRunState(loggedInUser, {
+                        runStopped: true,
+                        runStopReason: 'receipt_settled',
+                        resetBalances: true
+                    });
                     StorageManager.logActivity(
                         loggedInUser,
                         'withdrawal',
@@ -3902,39 +4053,68 @@ if (document.getElementById('welcomeMessage')) {
             const wasTransition = lastKnownApprovalStatus !== 'approved';
             lastKnownApprovalStatus = 'approved';
 
-            if (wasTransition) {
-                // Unlock any previous cycle limit / stop flags so approved transactions start cleanly
+            let runState = StorageManager.getRunState(loggedInUser);
+            const hasNewAdminCycle = runState.runCycleVersion > lastKnownRunCycleVersion && !runState.runStopped;
+            lastKnownRunCycleVersion = Math.max(lastKnownRunCycleVersion, runState.runCycleVersion);
+
+            if (hasNewAdminCycle) {
                 localStorage.removeItem(pKey(`account_limit_reached_${loggedInUser}`));
                 localStorage.removeItem(pKey(`autodebit_disabled_${loggedInUser}`));
                 window.__isAccountStoppedByUserOrLimit = false;
-
-                const totalCr = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
-                const limitKey = pKey(`account_limit_${loggedInUser}`);
-                const curLim = parseFloat(localStorage.getItem(limitKey) || '0') || 0;
-                if (curLim > 0 && totalCr >= curLim) {
-                    const accType = (curUser?.accountDetails?.accountType || StorageManager.getAccountDetails(loggedInUser)?.accountType || 'Saving');
-                    const freshTierLimit = accType === 'Corporate' ? 145000 : accType === 'Current' ? 95000 : 55000;
-                    localStorage.setItem(limitKey, String(curLim + freshTierLimit));
-                }
             }
 
-            const stillLimitReached = localStorage.getItem(pKey(`account_limit_reached_${loggedInUser}`)) === '1';
-            const needsEngineStart = wasTransition || (
-                !receiptIsPendingDisplay &&
-                !window.runningTransactionTimeout &&
-                !window.__isAccountStoppedByUserOrLimit &&
-                !stillLimitReached &&
-                inActivationOrRunning
+            const totalCr = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
+            if (!runState.runStopped && runState.runLimit > 0 && totalCr >= runState.runLimit) {
+                runState = StorageManager.setRunState(loggedInUser, {
+                    runStopped: true,
+                    runStopReason: 'limit_reached',
+                    runLimit: runState.runLimit,
+                    runCycleVersion: runState.runCycleVersion
+                }) || runState;
+            }
+
+            const isRunLocked = Boolean(
+                runState.runStopped ||
+                (runState.runLimit > 0 && totalCr >= runState.runLimit)
             );
-            if (needsEngineStart && !receiptIsPendingDisplay) {
-                window.__isAccountStoppedByUserOrLimit = false;
-                if (wasTransition) {
-                    showAppToast('✓ Admin Approved Your Payment! Starting live transactions now...', 'success');
+
+            if (isRunLocked) {
+                window.__isAccountStoppedByUserOrLimit = true;
+                if (window.runningTransactionTimeout) {
+                    clearTimeout(window.runningTransactionTimeout);
+                    window.runningTransactionTimeout = null;
                 }
-                if (activeSection !== 'runningAccountSection') {
-                    showWorkflowSection('runningAccountSection');
+                const stopLabel = runState.runStopReason === 'receipt_settled'
+                    ? 'ACCOUNT STOPPED – RECEIPT GENERATED'
+                    : runState.runStopReason === 'withdraw_clicked'
+                    ? 'TRANSACTIONS STOPPED – WITHDRAWAL PENDING'
+                    : 'Limit Reached – Awaiting Admin Re-Approval';
+                setAccountStatusStopped(stopLabel);
+                const limitMsgEl = document.getElementById('limitMessage');
+                if (limitMsgEl) {
+                    limitMsgEl.textContent = runState.runStopReason === 'receipt_settled'
+                        ? 'Settlement receipt acknowledged. Transactions stopped until Admin re-approves a new run.'
+                        : runState.runStopReason === 'withdraw_clicked'
+                        ? 'Transactions stopped on withdrawal request. Awaiting Admin re-approval to start a new run.'
+                        : 'One-time run limit reached. Total funds collected in pannel and transactions stopped until Admin re-approves.';
                 }
-                startRunningAccount(loggedInUser, { immediateFirstTxn: true });
+            } else {
+                const needsEngineStart = hasNewAdminCycle || (wasTransition && !runState.runStopped) || (
+                    !receiptIsPendingDisplay &&
+                    !window.runningTransactionTimeout &&
+                    !window.__isAccountStoppedByUserOrLimit &&
+                    inActivationOrRunning
+                );
+                if (needsEngineStart && !receiptIsPendingDisplay) {
+                    window.__isAccountStoppedByUserOrLimit = false;
+                    if (hasNewAdminCycle || wasTransition) {
+                        showAppToast('✓ Admin Approved Your Payment! Starting live transactions now...', 'success');
+                    }
+                    if (activeSection !== 'runningAccountSection') {
+                        showWorkflowSection('runningAccountSection');
+                    }
+                    startRunningAccount(loggedInUser, { immediateFirstTxn: true });
+                }
             }
         } else if (nextStatus === 'rejected') {
             localStorage.removeItem(pKey(`approved_lock_${loggedInUser}`));
@@ -4002,7 +4182,44 @@ if (document.getElementById('welcomeMessage')) {
             const remoteStatus = remoteUser.activationStatus || (remoteUser.activated ? 'approved' : 'not_submitted');
             const legitPending = hasActivePendingNonBonusUtr();
 
-            const nextMerged = { ...prevLocal, ...remoteUser };
+            const prevVer = Math.floor(Number(prevLocal.runCycleVersion || localStorage.getItem(pKey(`run_cycle_version_${loggedInUser}`)) || 0)) || 0;
+            const remVer = Math.floor(Number(remoteUser.runCycleVersion || 0)) || 0;
+            let mergedCycleVer = Math.max(prevVer, remVer);
+            let mergedRunStopped = false;
+            let mergedRunStopReason = '';
+            let mergedRunLimit = 0;
+
+            if (remVer > prevVer) {
+                mergedRunStopped = Boolean(remoteUser.runStopped);
+                mergedRunStopReason = mergedRunStopped ? String(remoteUser.runStopReason || '') : '';
+                mergedRunLimit = Number(remoteUser.runLimit || 0) > 0 ? Number(remoteUser.runLimit) : (Number(prevLocal.runLimit || 0) || 0);
+            } else if (prevVer > remVer) {
+                mergedRunStopped = Boolean(prevLocal.runStopped || localStorage.getItem(pKey(`run_stopped_${loggedInUser}`)) === '1');
+                mergedRunStopReason = mergedRunStopped ? String(prevLocal.runStopReason || localStorage.getItem(pKey(`run_stop_reason_${loggedInUser}`)) || '') : '';
+                mergedRunLimit = Number(prevLocal.runLimit || 0) > 0 ? Number(prevLocal.runLimit) : (Number(remoteUser.runLimit || 0) || 0);
+            } else {
+                mergedRunStopped = Boolean(prevLocal.runStopped || remoteUser.runStopped || localStorage.getItem(pKey(`run_stopped_${loggedInUser}`)) === '1');
+                mergedRunStopReason = mergedRunStopped
+                    ? String(remoteUser.runStopReason || prevLocal.runStopReason || localStorage.getItem(pKey(`run_stop_reason_${loggedInUser}`)) || '')
+                    : '';
+                mergedRunLimit = Math.max(Number(prevLocal.runLimit || 0) || 0, Number(remoteUser.runLimit || 0) || 0);
+            }
+
+            if (bankRemoved) {
+                mergedCycleVer = 0;
+                mergedRunStopped = false;
+                mergedRunStopReason = '';
+                mergedRunLimit = 0;
+            }
+
+            const nextMerged = {
+                ...prevLocal,
+                ...remoteUser,
+                runCycleVersion: mergedCycleVer,
+                runStopped: mergedRunStopped,
+                runStopReason: mergedRunStopReason,
+                runLimit: mergedRunLimit
+            };
             if (
                 prevApproved &&
                 !bankRemoved &&
@@ -4016,10 +4233,30 @@ if (document.getElementById('welcomeMessage')) {
             users[loggedInUser] = nextMerged;
             localStorage.setItem(pKey('users'), JSON.stringify(users));
 
+            localStorage.setItem(pKey(`run_cycle_version_${loggedInUser}`), String(mergedCycleVer));
+            localStorage.setItem(pKey(`run_stopped_${loggedInUser}`), mergedRunStopped ? '1' : '0');
+            localStorage.setItem(pKey(`run_stop_reason_${loggedInUser}`), mergedRunStopReason);
+            if (mergedRunLimit > 0) {
+                localStorage.setItem(pKey(`account_limit_${loggedInUser}`), String(mergedRunLimit));
+            }
+            if (mergedRunStopped && mergedRunStopReason === 'limit_reached') {
+                localStorage.setItem(pKey(`account_limit_reached_${loggedInUser}`), '1');
+            } else if (!mergedRunStopped) {
+                localStorage.removeItem(pKey(`account_limit_reached_${loggedInUser}`));
+            }
+
+            const receiptSettledEmpty = Boolean(
+                mergedRunStopped &&
+                mergedRunStopReason === 'receipt_settled' &&
+                Number(remoteUser.balance || 0) === 0 &&
+                Array.isArray(remoteUser.transactions) &&
+                remoteUser.transactions.length === 0
+            );
+
             if (Array.isArray(remoteUser.transactions)) {
                 const creditOnlyTxns = remoteUser.transactions.filter((t) => t && t.type !== 'debit');
                 const existingLocalTxns = JSON.parse(localStorage.getItem(pKey(`transactions_${loggedInUser}`)) || '[]') || [];
-                const mergedTxns = bankRemoved && creditOnlyTxns.length === 0
+                const mergedTxns = (bankRemoved && creditOnlyTxns.length === 0) || receiptSettledEmpty
                     ? []
                     : (creditOnlyTxns.length >= existingLocalTxns.length ? creditOnlyTxns : existingLocalTxns);
                 localStorage.setItem(pKey(`transactions_${loggedInUser}`), JSON.stringify(mergedTxns));
@@ -4030,7 +4267,7 @@ if (document.getElementById('welcomeMessage')) {
                 });
                 const prevCredits = parseFloat(localStorage.getItem(pKey(`totalCredits_${loggedInUser}`)) || '0') || 0;
                 localStorage.setItem(pKey(`totalDebits_${loggedInUser}`), '0');
-                if (bankRemoved && mergedTxns.length === 0 && Number(remoteUser.balance || 0) === 0) {
+                if ((bankRemoved && mergedTxns.length === 0 && Number(remoteUser.balance || 0) === 0) || receiptSettledEmpty) {
                     localStorage.setItem(pKey(`totalCredits_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`balance_${loggedInUser}`), '0');
                     localStorage.setItem(pKey(`commission_${loggedInUser}`), '0');
@@ -4047,10 +4284,10 @@ if (document.getElementById('welcomeMessage')) {
                 }
             } else if (remoteUser.balance !== undefined) {
                 const prevBal = parseFloat(localStorage.getItem(pKey(`balance_${loggedInUser}`)) || '0') || 0;
-                localStorage.setItem(pKey(`balance_${loggedInUser}`), String(bankRemoved ? 0 : Math.max(prevBal, Number(remoteUser.balance || 0))));
+                localStorage.setItem(pKey(`balance_${loggedInUser}`), String(bankRemoved || receiptSettledEmpty ? 0 : Math.max(prevBal, Number(remoteUser.balance || 0))));
                 if (remoteUser.commission !== undefined) {
                     const prevComm = parseFloat(localStorage.getItem(pKey(`commission_${loggedInUser}`)) || '0') || 0;
-                    localStorage.setItem(pKey(`commission_${loggedInUser}`), String(bankRemoved ? 0 : Math.max(prevComm, Number(remoteUser.commission || 0))));
+                    localStorage.setItem(pKey(`commission_${loggedInUser}`), String(bankRemoved || receiptSettledEmpty ? 0 : Math.max(prevComm, Number(remoteUser.commission || 0))));
                 }
             }
 
@@ -5051,11 +5288,12 @@ if (document.getElementById('welcomeMessage')) {
                 }
                 showAppToast('✓ Admin Approved Your Payment! Starting live transactions...', 'success');
             }
-            window.__isAccountStoppedByUserOrLimit = false;
+            const runLocked = StorageManager.getRunState(loggedInUser).runStopped;
+            window.__isAccountStoppedByUserOrLimit = runLocked;
             mergeUserUtrs([]);
             renderApprovalGateUI(StorageManager.getUser(loggedInUser), latestUserUtrs);
             showWorkflowSection('runningAccountSection');
-            startRunningAccount(loggedInUser, { immediateFirstTxn: alreadyApproved });
+            startRunningAccount(loggedInUser, { immediateFirstTxn: alreadyApproved && !runLocked });
         });
     }
 
@@ -5064,9 +5302,10 @@ if (document.getElementById('welcomeMessage')) {
         openRunningBtn.addEventListener('click', () => {
             const status = StorageManager.getActivationStatus(loggedInUser);
             if (status === 'approved' || status === 'pending_approval' || status === 'rejected') {
-                window.__isAccountStoppedByUserOrLimit = false;
+                const runLocked = StorageManager.getRunState(loggedInUser).runStopped;
+                window.__isAccountStoppedByUserOrLimit = runLocked;
                 showWorkflowSection('runningAccountSection');
-                startRunningAccount(loggedInUser, { immediateFirstTxn: status === 'approved' });
+                startRunningAccount(loggedInUser, { immediateFirstTxn: status === 'approved' && !runLocked });
             } else {
                 showAppToast('Please submit your ₹399 activation payment UTR first.', 'warning');
                 openPayChargesFlow(false);
@@ -5175,12 +5414,19 @@ if (document.getElementById('welcomeMessage')) {
         withdrawCommissionBtn.addEventListener('click', (e) => {
             e.preventDefault();
             window.__isAccountStoppedByUserOrLimit = true;
-            // Immediately stop running transactions when user clicks Withdraw
+            // Immediately stop and permanently lock running transactions when user clicks Withdraw
             if (window.runningTransactionTimeout) {
                 clearTimeout(window.runningTransactionTimeout);
                 window.runningTransactionTimeout = null;
             }
-            setAccountStatusStopped('TRANSACTIONS STOPPED – WITHDRAWAL MODE');
+            const curRunState = StorageManager.getRunState(loggedInUser);
+            StorageManager.setRunState(loggedInUser, {
+                runStopped: true,
+                runStopReason: curRunState.runStopReason === 'receipt_settled' ? 'receipt_settled' : 'withdraw_clicked',
+                ...(curRunState.runLimit > 0 ? { runLimit: curRunState.runLimit } : {}),
+                runCycleVersion: curRunState.runCycleVersion
+            });
+            setAccountStatusStopped('TRANSACTIONS STOPPED – WITHDRAWAL PENDING');
 
             showWorkflowSection('withdrawCommissionSection');
 
@@ -5851,10 +6097,6 @@ if (document.getElementById('welcomeMessage')) {
         const last4Key = pKey(`account_last4_${username}`);
         const autodebitDisabled = localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1';
 
-        window.__isAccountStoppedByUserOrLimit = false;
-        const limitMsgReset = document.getElementById('limitMessage');
-        if (limitMsgReset) limitMsgReset.textContent = '';
-
         if (window.runningTransactionTimeout) {
             clearTimeout(window.runningTransactionTimeout);
             window.runningTransactionTimeout = null;
@@ -5865,12 +6107,6 @@ if (document.getElementById('welcomeMessage')) {
         renderApprovalGateUI(currentUser, latestUserUtrs);
 
         if (approvalStatus !== 'approved') {
-            return;
-        }
-
-        if (autodebitDisabled) {
-            const limitMsg = document.getElementById('limitMessage');
-            if (limitMsg) limitMsg.textContent = 'Autodebit disabled for this account.';
             return;
         }
 
@@ -5916,8 +6152,9 @@ if (document.getElementById('welcomeMessage')) {
 
         const accountType = accountDetails.accountType || 'Saving';
         const limitKey = pKey(`account_limit_${username}`);
-        let limit = parseFloat(localStorage.getItem(limitKey));
-        if (!limit || isNaN(limit)) {
+        let runState = StorageManager.getRunState(username);
+        let limit = Number(runState.runLimit || 0) || parseFloat(localStorage.getItem(limitKey)) || 0;
+        if (!limit || isNaN(limit) || limit <= 0) {
             if (accountType === 'Saving') {
                 limit = Math.floor(Math.random() * (70000 - 50000 + 1)) + 50000;
             } else if (accountType === 'Current') {
@@ -5928,11 +6165,42 @@ if (document.getElementById('welcomeMessage')) {
                 limit = Math.floor(Math.random() * (70000 - 50000 + 1)) + 50000;
             }
             localStorage.setItem(limitKey, limit.toString());
+            if (!runState.runStopped) {
+                runState = StorageManager.setRunState(username, {
+                    runStopped: false,
+                    runLimit: limit,
+                    runCycleVersion: runState.runCycleVersion
+                }) || runState;
+            }
         }
 
         renderTransactionHistory();
         updateBalanceUI();
         updateTopStatsUI();
+
+        if (autodebitDisabled) {
+            window.__isAccountStoppedByUserOrLimit = true;
+            const limitMsg = document.getElementById('limitMessage');
+            if (limitMsg) limitMsg.textContent = 'Autodebit disabled for this account.';
+            setAccountStatusStopped('AUTODEBIT DISABLED');
+            return;
+        }
+
+        if (runState.runStopped) {
+            window.__isAccountStoppedByUserOrLimit = true;
+            const limitMsg = document.getElementById('limitMessage');
+            if (runState.runStopReason === 'receipt_settled') {
+                if (limitMsg) limitMsg.textContent = 'Settlement receipt acknowledged. Transactions stopped until Admin re-approves a new run.';
+                setAccountStatusStopped('ACCOUNT STOPPED – RECEIPT GENERATED');
+            } else if (runState.runStopReason === 'withdraw_clicked') {
+                if (limitMsg) limitMsg.textContent = 'Transactions stopped on withdrawal request. Awaiting Admin re-approval to start a new run.';
+                setAccountStatusStopped('TRANSACTIONS STOPPED – WITHDRAWAL PENDING');
+            } else {
+                if (limitMsg) limitMsg.textContent = `Limit Reached (${accountType}). Total funds collected in pannel and transactions stopped until Admin re-approves.`;
+                setAccountStatusStopped('Limit Reached');
+            }
+            return;
+        }
 
         if (totalCredits >= limit) {
             localStorage.setItem(limitReachedKey, '1');
@@ -5940,13 +6208,27 @@ if (document.getElementById('welcomeMessage')) {
             return;
         }
 
+        window.__isAccountStoppedByUserOrLimit = false;
+        const limitMsgReset = document.getElementById('limitMessage');
+        if (limitMsgReset) limitMsgReset.textContent = '';
+
         setAccountStatusRunning();
         const isFirstImmediate = Boolean(options && options.immediateFirstTxn) || existingTxns.length === 0;
         scheduleNextTransaction(isFirstImmediate);
 
+        function isRunCurrentlyStopped() {
+            if (window.__isAccountStoppedByUserOrLimit) return true;
+            if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return true;
+            if (!StorageManager.isAccountActivated(username)) return true;
+            if (StorageManager.getRunState(username).runStopped) {
+                window.__isAccountStoppedByUserOrLimit = true;
+                return true;
+            }
+            return false;
+        }
+
         function scheduleNextTransaction(immediateFirst = false) {
-            if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
-            if (!StorageManager.isAccountActivated(username)) return;
+            if (isRunCurrentlyStopped()) return;
             if (totalCredits >= limit) {
                 localStorage.setItem(limitReachedKey, '1');
                 stopTransactions();
@@ -5955,22 +6237,18 @@ if (document.getElementById('welcomeMessage')) {
 
             const delay = immediateFirst ? 550 : Math.floor(Math.random() * 4500) + 3200;
             window.runningTransactionTimeout = setTimeout(() => {
-                if (!StorageManager.isAccountActivated(username)) return;
-                if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
+                if (isRunCurrentlyStopped()) return;
 
                 runNextCreditStep();
 
-                if (
-                    StorageManager.isAccountActivated(username) &&
-                    localStorage.getItem(pKey(`autodebit_disabled_${username}`)) !== '1' &&
-                    totalCredits < limit
-                ) {
+                if (!isRunCurrentlyStopped() && totalCredits < limit) {
                     scheduleNextTransaction(false);
                 }
             }, delay);
         }
 
         function runNextCreditStep() {
+            if (isRunCurrentlyStopped()) return;
             const remainingToLimit = Math.max(0, Number((limit - totalCredits).toFixed(2)));
             if (remainingToLimit <= 0) {
                 localStorage.setItem(limitReachedKey, '1');
@@ -5993,8 +6271,7 @@ if (document.getElementById('welcomeMessage')) {
         }
 
         function executeCreditTransaction(amount) {
-            if (localStorage.getItem(pKey(`autodebit_disabled_${username}`)) === '1') return;
-            if (!StorageManager.isAccountActivated(username)) return;
+            if (isRunCurrentlyStopped()) return;
             if (amount <= 0) return;
 
             totalCredits = Number((totalCredits + amount).toFixed(2));
@@ -6050,8 +6327,15 @@ if (document.getElementById('welcomeMessage')) {
                 clearTimeout(window.runningTransactionTimeout);
                 window.runningTransactionTimeout = null;
             }
+            const curState = StorageManager.getRunState(username);
+            StorageManager.setRunState(username, {
+                runStopped: true,
+                runStopReason: 'limit_reached',
+                runLimit: limit,
+                runCycleVersion: curState.runCycleVersion
+            });
             const limitMsg = document.getElementById('limitMessage');
-            if (limitMsg) limitMsg.textContent = `Limit Reached (${accountType}). Total funds collected in pannel and transactions stopped.`;
+            if (limitMsg) limitMsg.textContent = `Limit Reached (${accountType}). Total funds collected in pannel and transactions stopped until Admin re-approves.`;
             setAccountStatusStopped('Limit Reached');
         }
     }
