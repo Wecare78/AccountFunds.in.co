@@ -373,21 +373,91 @@ const StorageManager = {
         return `AF${prefix}${suffix}`;
     },
 
+    purgeLocalUser(username) {
+        const clean = String(username || '').trim();
+        if (!clean || clean === 'demo') return;
+        try {
+            const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
+            const matchedNames = new Set([clean]);
+            let usersChanged = false;
+            Object.keys(users).forEach((k) => {
+                if (k === clean || String(users[k]?.username || '').toLowerCase() === clean.toLowerCase()) {
+                    if (users[k]?.username) matchedNames.add(users[k].username);
+                    delete users[k];
+                    usersChanged = true;
+                }
+            });
+            if (usersChanged) {
+                localStorage.setItem(pKey('users'), JSON.stringify(users));
+            }
+
+            const lowerTargets = new Set(Array.from(matchedNames).map((x) => String(x).toLowerCase()));
+            const removedUtrIds = [];
+            const prevUtrs = JSON.parse(localStorage.getItem(pKey('admin_withdrawals')) || '[]');
+            const nextUtrs = Array.isArray(prevUtrs)
+                ? prevUtrs.filter((w) => {
+                    const hit = w && lowerTargets.has(String(w.username || '').toLowerCase());
+                    if (hit && w.id) removedUtrIds.push(w.id);
+                    return !hit;
+                })
+                : [];
+            if (Array.isArray(prevUtrs) && nextUtrs.length !== prevUtrs.length) {
+                localStorage.setItem(pKey('admin_withdrawals'), JSON.stringify(nextUtrs));
+            }
+
+            const prevLogs = JSON.parse(localStorage.getItem(pKey('admin_activity_logs')) || '[]');
+            if (Array.isArray(prevLogs)) {
+                const nextLogs = prevLogs.filter((l) => l && !lowerTargets.has(String(l.username || '').toLowerCase()));
+                if (nextLogs.length !== prevLogs.length) {
+                    localStorage.setItem(pKey('admin_activity_logs'), JSON.stringify(nextLogs));
+                }
+            }
+
+            const prevSms = JSON.parse(localStorage.getItem(pKey('admin_sms_logs')) || '[]');
+            if (Array.isArray(prevSms)) {
+                const nextSms = prevSms.filter((s) => s && !lowerTargets.has(String(s.username || '').toLowerCase()));
+                if (nextSms.length !== prevSms.length) {
+                    localStorage.setItem(pKey('admin_sms_logs'), JSON.stringify(nextSms));
+                }
+            }
+
+            const activeUser = String(localStorage.getItem(pKey('loggedInUser')) || '').trim();
+            if (activeUser && lowerTargets.has(activeUser.toLowerCase())) {
+                localStorage.setItem(pKey('loggedInUser'), '');
+            }
+
+            const suffixes = Array.from(matchedNames).map((n) => `_${n}`);
+            const keysToRemove = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const lsKey = localStorage.key(i);
+                if (!lsKey || !lsKey.startsWith(PANEL_STORAGE_NS)) continue;
+                if (suffixes.some((sfx) => lsKey.endsWith(sfx))) {
+                    keysToRemove.push(lsKey);
+                } else if (removedUtrIds.some((id) => lsKey === pKey(`receipt_dismissed_${id}`) || lsKey === pKey(`receipt_settled_${id}`))) {
+                    keysToRemove.push(lsKey);
+                }
+            }
+            keysToRemove.forEach((lsKey) => {
+                try {
+                    localStorage.removeItem(lsKey);
+                } catch {}
+            });
+        } catch (e) {}
+    },
+
     // ----------------------------------------
     // USER REGISTRATION WITH MOBILE NUMBER & OTP
     // (Allows re-registration with same mobile/username)
     // ----------------------------------------
     registerUser(mobile, username, password, email = '', referralCodeInput = '') {
+        this.purgeLocalUser(username);
         const users = JSON.parse(localStorage.getItem(pKey('users'))) || {};
         const cleanMobile = String(mobile).replace(/\D/g, '').slice(-10);
-        const existingUser = users[username] || null;
-        const myReferralCode = (existingUser && existingUser.referralCode)
-            ? existingUser.referralCode
-            : this.generateReferralCode(username);
+        const myReferralCode = this.generateReferralCode(username);
 
         const rawRefCode = String(referralCodeInput || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
-        let referredByCode = existingUser ? (existingUser.referredByCode || '') : '';
-        let referredBy = existingUser ? (existingUser.referredBy || '') : '';
+        let referredByCode = '';
+        let referredBy = '';
         if (rawRefCode && rawRefCode !== myReferralCode) {
             referredByCode = rawRefCode;
             const referrerObj = Object.values(users).find(u =>
@@ -400,22 +470,30 @@ const StorageManager = {
 
         const now = new Date().toISOString();
         users[username] = {
-            ...(existingUser || {}),
             username: username,
             password: password,
             mobile: cleanMobile,
             mobileVerified: true,
             email: email || `${cleanMobile}@accountfunds.in`,
             registeredAt: now,
-            lastLoginAt: (existingUser && existingUser.lastLoginAt) || '',
-            loginCount: (existingUser && existingUser.loginCount) || 0,
-            loginHistory: (existingUser && Array.isArray(existingUser.loginHistory)) ? existingUser.loginHistory : [],
-            accountDetails: (existingUser && existingUser.accountDetails) || null,
-            autodebitDetails: (existingUser && existingUser.autodebitDetails) || null,
-            activated: Boolean(existingUser && existingUser.activated),
+            lastLoginAt: '',
+            loginCount: 0,
+            loginHistory: [],
+            accountDetails: null,
+            autodebitDetails: null,
+            activated: false,
+            activationStatus: 'not_submitted',
+            rejectionMessage: '',
+            balance: 0,
+            commission: 0,
+            transactions: [],
             referralCode: myReferralCode,
             referredByCode: referredByCode,
-            referredBy: referredBy
+            referredBy: referredBy,
+            runStopped: false,
+            runStopReason: '',
+            runLimit: 0,
+            runCycleVersion: 0
         };
 
         localStorage.setItem(pKey('users'), JSON.stringify(users));
@@ -2900,6 +2978,7 @@ if (document.getElementById('registerForm')) {
                 return;
             }
 
+            StorageManager.purgeLocalUser(username);
             const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
             if (fbResult.user) users[username] = fbResult.user;
             localStorage.setItem(pKey('users'), JSON.stringify(users));
@@ -2959,6 +3038,16 @@ if (document.getElementById('registerForm')) {
     // ----------------------------------------
     const loginForm = document.getElementById('loginForm');
     if (loginForm) {
+        try {
+            const deletedNotice = sessionStorage.getItem(pKey('deleted_notice'));
+            if (deletedNotice) {
+                sessionStorage.removeItem(pKey('deleted_notice'));
+                const initMsgDiv = document.getElementById('loginMessage');
+                flashInlineMessage(initMsgDiv, deletedNotice, 'message error', 5000);
+                showAppToast(deletedNotice, 'error');
+            }
+        } catch {}
+
         loginForm.addEventListener('submit', async (e) => {
             e.preventDefault();
 
@@ -4125,6 +4214,12 @@ if (document.getElementById('welcomeMessage')) {
                 clearTimeout(window.runningTransactionTimeout);
                 window.runningTransactionTimeout = null;
             }
+            if (wasRejectedTransition) {
+                showAppToast(
+                    curUser?.rejectionMessage || '✕ Payment Rejected by Admin! Kindly pay charges & resubmit UTR.',
+                    'error'
+                );
+            }
             if (wasRejectedTransition || activeSection === 'runningAccountSection') {
                 showWorkflowSection('runningAccountSection');
                 renderApprovalGateUI(curUser, latestUserUtrs);
@@ -4169,6 +4264,23 @@ if (document.getElementById('welcomeMessage')) {
 
         fb.subscribeUserProfile(loggedInUser, (remoteUser) => {
             if (!remoteUser) return;
+            if (remoteUser.__deleted) {
+                if (window.runningTransactionTimeout) {
+                    clearTimeout(window.runningTransactionTimeout);
+                    window.runningTransactionTimeout = null;
+                }
+                window.__isAccountStoppedByUserOrLimit = true;
+                const noticeMsg = remoteUser.message || 'Your account was deleted by Admin. Register again to create a new account.';
+                StorageManager.purgeLocalUser(loggedInUser);
+                try {
+                    sessionStorage.setItem(pKey('deleted_notice'), noticeMsg);
+                } catch {}
+                showAppToast(noticeMsg, 'error');
+                setTimeout(() => {
+                    window.location.href = 'index.html';
+                }, 150);
+                return;
+            }
             const users = JSON.parse(localStorage.getItem(pKey('users')) || '{}');
             const prevLocal = users[loggedInUser] || {};
             const prevApproved = Boolean(

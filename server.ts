@@ -113,6 +113,7 @@ interface PersistedDatabase {
   activityLogs: ActivityLog[];
   smsLogs: SmsLog[];
   adminTokens: string[];
+  deletedUsers: Record<string, string>;
 }
 
 function createEmptyDatabase(): PersistedDatabase {
@@ -122,6 +123,7 @@ function createEmptyDatabase(): PersistedDatabase {
     activityLogs: [],
     smsLogs: [],
     adminTokens: [],
+    deletedUsers: {},
   };
 }
 
@@ -153,6 +155,7 @@ function loadDatabase(): PersistedDatabase {
         activityLogs,
         smsLogs: Array.isArray(parsed.smsLogs) ? parsed.smsLogs : [],
         adminTokens: Array.isArray(parsed.adminTokens) ? parsed.adminTokens : [],
+        deletedUsers: parsed.deletedUsers && typeof parsed.deletedUsers === 'object' ? parsed.deletedUsers : {},
       };
       return loaded;
     }
@@ -631,6 +634,10 @@ async function startServer() {
       referredBy: resolvedRefBy,
     };
 
+    if (!db.deletedUsers) db.deletedUsers = {};
+    Object.keys(db.deletedUsers).forEach((k) => {
+      if (k.toLowerCase() === uname.toLowerCase()) delete db.deletedUsers[k];
+    });
     db.users[uname] = newUser;
     pushActivityLog(uname, 'register', `New user registered with verified mobile +91 ${cleanMobile}${cleanRefByCode ? ` • Ref: ${cleanRefByCode}` : ''}`, 'registration', 'success');
     saveDatabase(db);
@@ -664,9 +671,23 @@ async function startServer() {
       }
     }
 
-    // Hydrate real non-demo local user if created while offline
+    // Hydrate real non-demo local user ONLY if not deleted on server
+    const findDeletedIso = (nameCandidate: string): string => {
+      if (!db.deletedUsers || !nameCandidate) return '';
+      if (db.deletedUsers[nameCandidate]) return db.deletedUsers[nameCandidate];
+      const hitKey = Object.keys(db.deletedUsers).find((k) => k.toLowerCase() === nameCandidate.toLowerCase());
+      return hitKey ? db.deletedUsers[hitKey] : '';
+    };
+
+    const fNameCandidate = String(localFallbackUser?.username || cleanIdentifier || '').trim();
+    const deletedIso = findDeletedIso(fNameCandidate);
+    const fRegMs = new Date(localFallbackUser?.registeredAt || 0).getTime();
+    const delMs = deletedIso ? new Date(deletedIso).getTime() : 0;
+    const isBlockedByDeletion = Boolean(deletedIso && (!fRegMs || delMs >= fRegMs));
+
     if (
       !matchedUsername &&
+      !isBlockedByDeletion &&
       localFallbackUser &&
       localFallbackUser.username &&
       localFallbackUser.username !== 'demo' &&
@@ -696,7 +717,13 @@ async function startServer() {
     }
 
     if (!matchedUsername || !db.users[matchedUsername]) {
-      return res.status(404).json({ success: false, message: 'Account not found with this username or mobile!' });
+      return res.status(404).json({
+        success: false,
+        deleted: isBlockedByDeletion,
+        message: isBlockedByDeletion
+          ? 'Account not found or deleted by Admin. Please register a new account.'
+          : 'Account not found with this username or mobile!',
+      });
     }
 
     const userRecord = db.users[matchedUsername];
@@ -735,7 +762,12 @@ async function startServer() {
       }
     }
     if (!user) {
-      return res.status(404).json({ success: false });
+      const delHit = Boolean(
+        db.deletedUsers &&
+          (db.deletedUsers[uname] ||
+            Object.keys(db.deletedUsers).some((k) => k.toLowerCase() === uname.toLowerCase()))
+      );
+      return res.status(404).json({ success: false, deleted: delHit });
     }
     const utrs = db.utrs.filter((u) => u.username === user.username);
     return res.json({ success: true, user, utrs });
@@ -1130,19 +1162,22 @@ async function startServer() {
     const usersArr = Object.values(db.users);
     const todayLogins = usersArr.filter((u) => u.lastLoginAt && u.lastLoginAt.slice(0, 10) === todayStr);
 
+    const visibleLogs = db.activityLogs.filter(
+      (l) => l && l.actionType !== 'admin_deleted_user' && l.category !== 'system_tombstone'
+    );
     return res.json({
       success: true,
       metrics: {
         totalUsers: usersArr.length,
         todayLoginsCount: todayLogins.length,
         totalUtrs: db.utrs.length,
-        totalLogs: db.activityLogs.length,
+        totalLogs: visibleLogs.length,
       },
       usersMap: db.users,
       users: usersArr,
       todayLogins,
       utrs: db.utrs,
-      activityLogs: db.activityLogs,
+      activityLogs: visibleLogs,
       smsLogs: db.smsLogs,
     });
   });
@@ -1427,6 +1462,8 @@ async function startServer() {
     if (db.users[uname]) {
       delete db.users[uname];
     }
+    if (!db.deletedUsers) db.deletedUsers = {};
+    db.deletedUsers[uname] = new Date().toISOString();
     db.utrs = db.utrs.filter((u) => u.username !== uname);
     db.activityLogs = db.activityLogs.filter((l) => l.username !== uname);
     db.smsLogs = db.smsLogs.filter((s) => s.username !== uname);
