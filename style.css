@@ -1095,18 +1095,18 @@ select:focus-visible {
    ============================================ */
 
 .upgrade-panel {
-    margin-top: 12px;
+    margin-top: 8px;
 }
 
 .upgrade-panel .upgrade-card {
-    padding: 20px;
+    padding: 14px 16px;
     border-radius: 12px;
 }
 
 .upgrade-panel h4 {
     color: #ef4444;
-    font-size: 1.2rem;
-    margin-bottom: 8px;
+    font-size: 1.05rem;
+    margin-bottom: 4px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
@@ -1115,42 +1115,42 @@ select:focus-visible {
 .upgrade-panel h4::before {
     content: "";
     display: inline-block;
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     background: #ef4444;
     border-radius: 50%;
-    margin-right: 8px;
+    margin-right: 7px;
     box-shadow: 0 2px 6px rgba(239,68,68,0.2);
     flex-shrink: 0;
 }
 
 .upgrade-panel-subtitle {
     color: var(--text-secondary);
-    font-size: 0.95rem;
+    font-size: 0.82rem;
     font-weight: 500;
-    margin-bottom: 16px;
-    line-height: 1.5;
+    margin-bottom: 8px;
+    line-height: 1.35;
 }
 
 .upgrade-upi-section {
-    padding: 16px;
-    margin-bottom: 16px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
 }
 
 .upgrade-upi-row + .upgrade-upi-row {
-    margin-top: 14px;
+    margin-top: 10px;
 }
 
 .upgrade-upi-label {
     color: var(--text-secondary);
     font-weight: 600;
-    font-size: 0.9rem;
-    margin-bottom: 8px;
+    font-size: 0.8rem;
+    margin-bottom: 4px;
     display: block;
 }
 
 .upgrade-utr-group {
-    margin-bottom: 16px;
+    margin-bottom: 10px;
 }
 
 .upgrade-utr-label {
@@ -5755,16 +5755,16 @@ select:focus-visible {
 .upi-selectable-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-top: 12px;
+    gap: 6px;
+    margin-top: 7px;
 }
 
 .upi-select-card {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border-radius: 14px;
+    gap: 9px;
+    padding: 7px 11px;
+    border-radius: 11px;
     background: rgba(15, 23, 42, 0.58);
     border: 1.5px solid rgba(148, 163, 184, 0.22);
     cursor: pointer;
@@ -5779,12 +5779,12 @@ select:focus-visible {
 .upi-select-card.is-selected {
     border-color: #0ea5e9;
     background: rgba(14, 165, 233, 0.12);
-    box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+    box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.14);
 }
 
 .upi-select-radio {
-    width: 20px;
-    height: 20px;
+    width: 16px;
+    height: 16px;
     border-radius: 999px;
     border: 2px solid rgba(148, 163, 184, 0.55);
     display: flex;
@@ -5799,8 +5799,8 @@ select:focus-visible {
 }
 
 .upi-radio-dot {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
     border-radius: 999px;
     background: transparent;
     transition: background 0.2s ease, transform 0.2s ease;
@@ -5816,29 +5816,35 @@ select:focus-visible {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
 }
 
 .upi-select-tag {
-    font-size: 0.7rem;
+    font-size: 0.62rem;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.03em;
     color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .upi-select-meta .upiId {
-    font-size: 0.94rem;
+    font-size: 0.84rem;
     font-weight: 700;
+    line-height: 1.2;
     color: #f8fafc;
     font-family: 'JetBrains Mono', monospace;
-    word-break: break-all;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .upi-selected-pill {
-    font-size: 0.7rem;
+    font-size: 0.62rem;
     font-weight: 800;
-    padding: 4px 10px;
+    padding: 2px 7px;
     border-radius: 999px;
     background: rgba(148, 163, 184, 0.16);
     color: #cbd5e1;
@@ -5852,15 +5858,16 @@ select:focus-visible {
 }
 
 .upi-select-card .copy-upi-btn {
-    padding: 6px 12px;
-    font-size: 0.78rem;
+    padding: 4px 9px;
+    min-height: 28px;
+    font-size: 0.72rem;
     flex-shrink: 0;
 }
 
 .upi-apps-launcher {
-    margin-top: 14px;
-    padding: 14px;
-    border-radius: 14px;
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 12px;
     background: rgba(15, 23, 42, 0.65);
     border: 1px solid rgba(56, 189, 248, 0.24);
 }
@@ -5869,19 +5876,19 @@ select:focus-visible {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
+    margin-bottom: 6px;
 }
 
 .upi-apps-header span {
-    font-size: 0.84rem;
+    font-size: 0.78rem;
     font-weight: 800;
     color: #f8fafc;
 }
 
 .upi-apps-header small {
-    font-size: 0.74rem;
+    font-size: 0.68rem;
     color: #38bdf8;
     font-weight: 600;
 }
@@ -5889,7 +5896,7 @@ select:focus-visible {
 .upi-apps-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
+    gap: 7px;
 }
 
 .upi-app-btn {
@@ -5897,9 +5904,9 @@ select:focus-visible {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 12px 8px;
-    border-radius: 12px;
+    gap: 4px;
+    padding: 7px 5px;
+    border-radius: 10px;
     background: rgba(30, 41, 59, 0.85);
     border: 1px solid rgba(148, 163, 184, 0.22);
     color: #f8fafc;
@@ -5919,23 +5926,23 @@ select:focus-visible {
 }
 
 .upi-app-icon {
-    width: 36px;
-    height: 36px;
+    width: 28px;
+    height: 28px;
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 10px;
+    border-radius: 8px;
     overflow: hidden;
 }
 
 .upi-app-icon svg {
-    width: 34px;
-    height: 34px;
+    width: 26px;
+    height: 26px;
     display: block;
 }
 
 .upi-app-name {
-    font-size: 0.74rem;
+    font-size: 0.68rem;
     font-weight: 700;
     color: #e2e8f0;
     text-align: center;
@@ -7538,14 +7545,14 @@ body.admin-body.app-shell-body .admin-gatekeeper-card .fintech-card-hero {
    ============================================ */
 
 .upi-qr-pay-card {
-    margin: 9px 0 8px;
-    padding: 10px 12px;
-    border-radius: 12px;
+    margin: 6px 0 6px;
+    padding: 7px 10px;
+    border-radius: 11px;
     background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 42, 0.82));
     border: 1px solid rgba(56, 189, 248, 0.34);
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
@@ -7562,10 +7569,10 @@ body.admin-body.app-shell-body .admin-gatekeeper-card .fintech-card-hero {
 }
 
 .upi-qr-thumb {
-    width: 112px;
-    height: 112px;
-    padding: 6px;
-    border-radius: 10px;
+    width: 84px;
+    height: 84px;
+    padding: 5px;
+    border-radius: 9px;
     background: #ffffff;
     box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
     flex-shrink: 0;
@@ -7587,7 +7594,7 @@ body.admin-body.app-shell-body .admin-gatekeeper-card .fintech-card-hero {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     text-align: left;
 }
 
@@ -7595,46 +7602,46 @@ body.admin-body.app-shell-body .admin-gatekeeper-card .fintech-card-hero {
     align-self: flex-start;
     display: inline-flex;
     align-items: center;
-    padding: 2px 8px;
+    padding: 1px 7px;
     border-radius: 999px;
     background: rgba(34, 211, 238, 0.16);
     border: 1px solid rgba(34, 211, 238, 0.42);
     color: #22d3ee;
-    font-size: 0.64rem;
+    font-size: 0.6rem;
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
 }
 
 .upi-qr-details strong {
-    font-size: 0.86rem;
+    font-size: 0.8rem;
     font-weight: 800;
     color: #ffffff;
-    line-height: 1.25;
+    line-height: 1.2;
 }
 
 .upi-qr-details small {
-    font-size: 0.71rem;
+    font-size: 0.68rem;
     color: #cbd5e1;
-    line-height: 1.25;
+    line-height: 1.2;
 }
 
 .upi-qr-tip {
-    font-size: 0.69rem;
+    font-size: 0.66rem;
     font-weight: 700;
     color: #4ade80;
-    line-height: 1.25;
+    line-height: 1.2;
 }
 
 .upi-paste-hint {
-    margin: 0 0 10px;
-    padding: 8px 10px;
-    border-radius: 9px;
+    margin: 0 0 7px;
+    padding: 5px 8px;
+    border-radius: 8px;
     background: rgba(56, 189, 248, 0.1);
     border: 1px dashed rgba(56, 189, 248, 0.35);
     color: #cbd5e1;
-    font-size: 0.74rem;
-    line-height: 1.4;
+    font-size: 0.69rem;
+    line-height: 1.3;
     text-align: left;
 }
 
@@ -8150,75 +8157,75 @@ body.app-shell-body:not(.admin-body) .btn {
 }
 
 .upi-selectable-list {
-    gap: 5px;
-    margin-top: 5px;
+    gap: 4px;
+    margin-top: 4px;
 }
 
 .upi-select-card {
-    padding: 6px 9px;
-    gap: 8px;
-    border-radius: 10px;
+    padding: 5px 8px;
+    gap: 7px;
+    border-radius: 9px;
 }
 
 .upi-select-tag {
-    font-size: 0.6rem;
+    font-size: 0.56rem;
 }
 
 .upi-select-meta .upiId {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
 }
 
 .upi-selected-pill {
-    font-size: 0.62rem;
-    padding: 2px 7px;
+    font-size: 0.58rem;
+    padding: 2px 6px;
 }
 
 .upi-select-card .copy-upi-btn {
-    padding: 4px 9px;
-    min-height: 30px;
-    font-size: 0.7rem;
+    padding: 3px 8px;
+    min-height: 26px;
+    font-size: 0.68rem;
 }
 
 .upi-apps-launcher {
-    margin-top: 7px;
-    padding: 7px 8px;
-    border-radius: 11px;
-}
-
-.upi-apps-header {
-    margin-bottom: 5px;
-}
-
-.upi-apps-header span {
-    font-size: 0.75rem;
-}
-
-.upi-apps-header small {
-    font-size: 0.66rem;
-}
-
-.upi-apps-grid {
-    gap: 6px;
-}
-
-.upi-app-btn {
-    padding: 6px 4px;
-    gap: 3px;
+    margin-top: 6px;
+    padding: 6px 8px;
     border-radius: 10px;
 }
 
-.upi-app-icon {
-    width: 26px;
-    height: 26px;
+.upi-apps-header {
+    margin-bottom: 4px;
 }
 
-.upi-app-icon svg {
+.upi-apps-header span {
+    font-size: 0.73rem;
+}
+
+.upi-apps-header small {
+    font-size: 0.64rem;
+}
+
+.upi-apps-grid {
+    gap: 5px;
+}
+
+.upi-app-btn {
+    padding: 5px 3px;
+    gap: 3px;
+    border-radius: 9px;
+}
+
+.upi-app-icon {
     width: 24px;
     height: 24px;
 }
 
+.upi-app-icon svg {
+    width: 22px;
+    height: 22px;
+}
+
 .upi-app-name {
-    font-size: 0.66rem;
+    font-size: 0.63rem;
 }
 
 .payment-support-strip {
@@ -8938,15 +8945,15 @@ body.app-shell-body:not(.admin-body) .btn {
 
     /* Step 3 (₹399) & Upgrade (₹199) Compact Scan + Pay */
     .upi-qr-thumb {
-        width: 86px;
-        height: 86px;
+        width: 72px;
+        height: 72px;
         padding: 4px;
     }
 
     .upi-qr-pay-card {
-        margin: 6px 0 5px;
-        gap: 9px;
-        padding: 7px 8px;
+        margin: 5px 0 4px;
+        gap: 8px;
+        padding: 6px 8px;
     }
 
     .upi-qr-badge {
@@ -9307,18 +9314,29 @@ body.app-shell-body:not(.admin-body) .btn {
 
 @media (max-width: 440px) {
     .upi-select-card {
-        flex-wrap: wrap;
-        gap: 6px 8px;
-        padding: 8px 10px;
+        flex-wrap: nowrap;
+        gap: 6px;
+        padding: 5px 7px;
     }
 
     .upi-select-meta {
-        flex: 1 1 160px;
+        flex: 1 1 auto;
         min-width: 0;
+    }
+
+    .upi-select-meta .upiId {
+        font-size: 0.74rem;
+    }
+
+    .upi-selected-pill {
+        display: none;
     }
 
     .upi-select-card .copy-upi-btn {
         margin-left: auto;
+        padding: 3px 7px;
+        min-height: 25px;
+        font-size: 0.66rem;
     }
 }
 

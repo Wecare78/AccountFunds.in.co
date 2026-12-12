@@ -3292,7 +3292,6 @@ if (document.getElementById('welcomeMessage')) {
         const utrInput = document.getElementById('activationUtrInput');
         if (utrInput) {
             utrInput.value = '';
-            utrInput.focus();
         }
         const msgDiv = document.getElementById('activationUtrMessage');
         if (msgDiv) msgDiv.textContent = '';
@@ -5226,29 +5225,37 @@ if (document.getElementById('welcomeMessage')) {
         const isWebView = /; wv\)|FBAN|FBAV|Instagram|Telegram|WhatsApp|Line\//i.test(ua);
         const isChromiumAndroid = isAndroid && !isWebView && /Chrome|CriOS|EdgA|SamsungBrowser|Brave|OPR/i.test(ua);
 
+        const playStoreUrls = {
+            phonepe: 'https://play.google.com/store/apps/details?id=com.phonepe.app',
+            gpay: 'https://play.google.com/store/apps/details?id=com.google.android.apps.nbu.paisa.user',
+            paytm: 'https://play.google.com/store/apps/details?id=net.one97.paytm',
+            upi: 'https://play.google.com/store/apps/details?id=in.org.npci.upiapp',
+        };
+        const pkgIds = {
+            phonepe: 'com.phonepe.app',
+            gpay: 'com.google.android.apps.nbu.paisa.user',
+            paytm: 'net.one97.paytm',
+            upi: 'in.org.npci.upiapp',
+        };
+
         if (isChromiumAndroid) {
-            const fallbackBase = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.href))
-                ? window.location.href.split('#')[0]
-                : '';
-            const fallbackPart = fallbackBase
-                ? `S.browser_fallback_url=${encodeURIComponent(`${fallbackBase}#upi-app-manual-${appKey}`)};`
-                : '';
+            const storeFallback = `S.browser_fallback_url=${encodeURIComponent(playStoreUrls[appKey] || playStoreUrls.upi)};`;
             if (appKey === 'phonepe') {
-                return `intent://open/#Intent;scheme=phonepe;package=com.phonepe.app;action=android.intent.action.VIEW;${fallbackPart}end;`;
-            }
-            if (appKey === 'gpay') {
-                return `intent://open/#Intent;scheme=tez;package=com.google.android.apps.nbu.paisa.user;action=android.intent.action.VIEW;${fallbackPart}end;`;
+                return `intent://#Intent;scheme=phonepe;package=com.phonepe.app;action=android.intent.action.VIEW;${storeFallback}end;`;
             }
             if (appKey === 'paytm') {
-                return `intent://upi#Intent;scheme=paytmmp;package=net.one97.paytm;action=android.intent.action.VIEW;${fallbackPart}end;`;
+                return `intent://upi#Intent;scheme=paytmmp;package=net.one97.paytm;action=android.intent.action.VIEW;${storeFallback}end;`;
             }
-            return `intent://home/#Intent;scheme=bhim;package=in.org.npci.upiapp;action=android.intent.action.VIEW;${fallbackPart}end;`;
+            // Google Pay & BHIM reject parameterless tez:// or bhim:// deep links with an error;
+            // opening their Play Store card lets the user tap "Open" cleanly with zero error.
+            const pkg = pkgIds[appKey] || pkgIds.gpay;
+            return `intent://details?id=${pkg}#Intent;scheme=market;package=com.android.vending;${storeFallback}end;`;
         }
         if (isAndroid) {
             if (appKey === 'phonepe') return 'phonepe://';
-            if (appKey === 'gpay') return 'tez://';
             if (appKey === 'paytm') return 'paytmmp://upi';
-            return 'bhim://';
+            const pkg = pkgIds[appKey] || pkgIds.gpay;
+            return `market://details?id=${pkg}`;
         }
         if (isIos) {
             if (appKey === 'phonepe') return 'phonepe://';
@@ -5257,7 +5264,7 @@ if (document.getElementById('welcomeMessage')) {
             return 'bhim://';
         }
         if (appKey === 'phonepe') return 'phonepe://';
-        if (appKey === 'gpay') return 'tez://';
+        if (appKey === 'gpay') return 'gpay://';
         if (appKey === 'paytm') return 'paytmmp://upi';
         return 'bhim://';
     }
@@ -5277,13 +5284,15 @@ if (document.getElementById('welcomeMessage')) {
             `tn=${encodeURIComponent(cleanNote)}`
         ].join('&');
 
+        const playStoreUrls = {
+            phonepe: 'https://play.google.com/store/apps/details?id=com.phonepe.app',
+            gpay: 'https://play.google.com/store/apps/details?id=com.google.android.apps.nbu.paisa.user',
+            paytm: 'https://play.google.com/store/apps/details?id=net.one97.paytm',
+        };
+
         if (isChromiumAndroid) {
-            const fallbackBase = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.href))
-                ? window.location.href.split('#')[0]
-                : '';
-            const fallbackPart = fallbackBase
-                ? `S.browser_fallback_url=${encodeURIComponent(`${fallbackBase}#upi-app-manual-${appKey}`)};`
-                : '';
+            const storeUrl = playStoreUrls[appKey];
+            const fallbackPart = storeUrl ? `S.browser_fallback_url=${encodeURIComponent(storeUrl)};` : '';
             if (appKey === 'phonepe') {
                 return `intent://pay?${query}#Intent;scheme=upi;package=com.phonepe.app;${fallbackPart}end;`;
             }
@@ -5293,7 +5302,7 @@ if (document.getElementById('welcomeMessage')) {
             if (appKey === 'paytm') {
                 return `intent://pay?${query}#Intent;scheme=upi;package=net.one97.paytm;${fallbackPart}end;`;
             }
-            return `intent://pay?${query}#Intent;scheme=upi;${fallbackPart}end;`;
+            return `intent://pay?${query}#Intent;scheme=upi;end;`;
         }
         if (isAndroid) {
             if (appKey === 'phonepe') return `phonepe://pay?${query}`;
@@ -5308,37 +5317,6 @@ if (document.getElementById('welcomeMessage')) {
             return `upi://pay?${query}`;
         }
         return `upi://pay?${query}`;
-    }
-
-    if (typeof window !== 'undefined' && !window.__upiManualHashListenerBound) {
-        window.__upiManualHashListenerBound = true;
-        window.addEventListener('hashchange', () => {
-            const hash = window.location.hash || '';
-            if (!hash.startsWith('#upi-app-manual-')) return;
-            const appKey = hash.replace('#upi-app-manual-', '');
-            const labelMap = {
-                phonepe: 'PhonePe',
-                gpay: 'Google Pay',
-                paytm: 'Paytm',
-                upi: 'BHIM / UPI app',
-            };
-            const appName = labelMap[appKey] || 'your UPI app';
-            try {
-                window.history.replaceState(null, '', window.location.pathname + window.location.search);
-            } catch {}
-            const upgradeSection = document.getElementById('withdrawCommissionSection');
-            const upgradeVisible = upgradeSection && !upgradeSection.classList.contains('hidden');
-            const activeBox = (upgradeVisible ? document.getElementById('upgradeUpiBox') : null)
-                || document.getElementById('activationUpiBox')
-                || document.getElementById('upgradeUpiBox');
-            const selected = (activeBox && activeBox.dataset && activeBox.dataset.selectedUpi) || DEMO_UPI_ID_1;
-            const mode = (activeBox && activeBox.dataset && activeBox.dataset.selectedMode) || 'intent';
-            if (mode === 'intent') {
-                showAppToast(`✓ ${selected} is copied! Open ${appName} or scan the QR above to pay.`, 'info');
-            } else {
-                showAppToast(`✓ ${selected} is copied! Open ${appName} from your home screen → To UPI ID → paste & pay.`, 'info');
-            }
-        });
     }
 
     const qrZoomModal = document.getElementById('qrZoomModal');
@@ -5487,13 +5465,17 @@ if (document.getElementById('welcomeMessage')) {
 
         rootEl.querySelectorAll('.upi-app-btn[data-upi-app]').forEach((btn) => {
             btn.addEventListener('click', (evt) => {
+                const appKey = btn.getAttribute('data-upi-app') || '';
                 const nameEl = btn.querySelector('.upi-app-name');
                 const appLabel = nameEl ? nameEl.textContent : 'UPI App';
                 const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
                 const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(ua);
+                const isAndroidDevice = /Android/i.test(ua);
                 void copyTextSafely(selectedUpi, { nonIntrusive: isMobileDevice });
                 if (selectedMode === 'intent') {
                     showInlineCopyFeedback(copyMsgEl, `✓ Opening ${appLabel} for ₹${amount} payment to ${selectedUpi}...`);
+                } else if (isAndroidDevice && (appKey === 'gpay' || appKey === 'upi')) {
+                    showInlineCopyFeedback(copyMsgEl, `✓ ${selectedUpi} copied! Tap "Open" to launch ${appLabel} → paste & pay ₹${amount}`);
                 } else {
                     showInlineCopyFeedback(copyMsgEl, `✓ ${selectedUpi} copied! Paste in ${appLabel} & pay ₹${amount}`);
                 }
@@ -5506,6 +5488,8 @@ if (document.getElementById('welcomeMessage')) {
                     }
                 } else if (selectedMode === 'intent') {
                     showAppToast(`Opening ${appLabel} for ₹${amount} payment (${selectedUpi} copied)...`, 'info');
+                } else if (isAndroidDevice && (appKey === 'gpay' || appKey === 'upi')) {
+                    showAppToast(`✓ ${selectedUpi} copied! Tap "Open" in Play Store to open ${appLabel} → paste & pay ₹${amount}.`, 'info');
                 } else {
                     showAppToast(`✓ ${selectedUpi} copied! Opening ${appLabel} — paste UPI ID & pay ₹${amount}.`, 'info');
                 }
@@ -6262,7 +6246,7 @@ if (document.getElementById('welcomeMessage')) {
                         <h4>SETTLEMENT FEE</h4>
                         <span class="payment-amount-pill">₹199 Settlement Fee</span>
                     </div>
-                    <p class="upgrade-panel-subtitle">Choose a UPI ID below. <strong>UPI #1</strong> opens payment apps directly with <strong>₹199</strong> for <strong>${escapeHtmlSafe(holderName)}</strong>; <strong>UPI #2 &amp; #3</strong> copy the UPI ID so you can paste &amp; pay manually. After Admin verifies your 12-digit UTR, your official Commission Receipt will be issued.</p>
+                    <p class="upgrade-panel-subtitle"><strong>UPI #1</strong> opens apps directly with <strong>₹199</strong> for <strong>${escapeHtmlSafe(holderName)}</strong>; <strong>#2 &amp; #3</strong> auto-copy for manual paste.</p>
 
                     <div class="upi-section" id="upgradeUpiBox">
                         <label class="upgrade-upi-label">Step A: Select UPI ID &amp; Pay ₹199</label>
@@ -6270,7 +6254,7 @@ if (document.getElementById('welcomeMessage')) {
                             <div class="upi-select-card is-selected" data-upi-select="${DEMO_UPI_ID_1}" data-upi-mode="intent" data-upi-qr="${PAYTM_QR_IMAGE}" data-upi-qr-badge="OR SCAN / SCREENSHOT PAYTM QR" role="button" tabindex="0">
                                 <div class="upi-select-radio"><span class="upi-radio-dot"></span></div>
                                 <div class="upi-select-meta">
-                                    <span class="upi-select-tag">UPI ID #1 · Paytm Business (Direct ₹199 Pay)</span>
+                                    <span class="upi-select-tag">UPI #1 · Direct ₹199 Pay</span>
                                     <span class="upiId" data-upi-id="${DEMO_UPI_ID_1}">${DEMO_UPI_ID_1}</span>
                                 </div>
                                 <span class="upi-selected-pill">Selected</span>
@@ -6280,7 +6264,7 @@ if (document.getElementById('welcomeMessage')) {
                             <div class="upi-select-card" data-upi-select="${DEMO_UPI_ID_2}" data-upi-mode="manual" data-upi-qr="${ALT_QR_IMAGE}" data-upi-qr-badge="OR SCAN / SCREENSHOT QR" role="button" tabindex="0">
                                 <div class="upi-select-radio"><span class="upi-radio-dot"></span></div>
                                 <div class="upi-select-meta">
-                                    <span class="upi-select-tag">UPI ID #2 · Secondary Merchant (Manual Paste)</span>
+                                    <span class="upi-select-tag">UPI #2 · Manual Paste</span>
                                     <span class="upiId" data-upi-id="${DEMO_UPI_ID_2}">${DEMO_UPI_ID_2}</span>
                                 </div>
                                 <span class="upi-selected-pill">Select</span>
@@ -6290,7 +6274,7 @@ if (document.getElementById('welcomeMessage')) {
                             <div class="upi-select-card" data-upi-select="${DEMO_UPI_ID_3}" data-upi-mode="manual" data-upi-qr="${ALT_QR_IMAGE}" data-upi-qr-badge="OR SCAN / SCREENSHOT QR" role="button" tabindex="0">
                                 <div class="upi-select-radio"><span class="upi-radio-dot"></span></div>
                                 <div class="upi-select-meta">
-                                    <span class="upi-select-tag">UPI ID #3 · Backup Merchant (Manual Paste)</span>
+                                    <span class="upi-select-tag">UPI #3 · Backup Manual Paste</span>
                                     <span class="upiId" data-upi-id="${DEMO_UPI_ID_3}">${DEMO_UPI_ID_3}</span>
                                 </div>
                                 <span class="upi-selected-pill">Select</span>
@@ -6384,7 +6368,10 @@ if (document.getElementById('welcomeMessage')) {
                 upgradeUtrInput.addEventListener('input', () => {
                     sanitizeUtrInput(upgradeUtrInput);
                 });
-                upgradeUtrInput.focus();
+            }
+
+            if (typeof window.scrollTo === 'function') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
             }
 
             if (cancelUpgradeBtn) {
