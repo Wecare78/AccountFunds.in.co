@@ -301,6 +301,11 @@ function getDeletedTombstoneDocId(uname) {
   return sanitizeSafeId(`DELUSER-${toDocId(uname)}`, 'DEL');
 }
 
+function isTombstoneLogEntry(l) {
+  if (!l) return true;
+  return l.actionType === 'admin_deleted_user' || l.category === 'system_tombstone';
+}
+
 function purgeLocalUserCache(uname) {
   const clean = String(uname || '').trim();
   if (!clean || clean === 'demo') return;
@@ -429,9 +434,10 @@ function isStaticHostOrigin() {
 function getActiveCloudConfig() {
   const saved = readJson(CLOUD_CFG_STORAGE_KEY, null);
   const base = DEFAULT_CLOUD_CONFIG || {};
+  const rawMode = saved?.mode || base.mode || 'firestore';
   const merged = {
-    mode: saved?.mode || base.mode || 'firestore',
-    rtdbUrl: String(saved?.rtdbUrl ?? base.rtdbUrl ?? '').trim().replace(/\/+$/, ''),
+    mode: rawMode === 'supabase' ? 'firestore' : rawMode,
+    rtdbUrl: String(saved?.rtdbUrl || base.rtdbUrl || '').trim().replace(/\/+$/, ''),
     namespace: String(saved?.namespace || base.namespace || 'af_p2').trim() || 'af_p2',
     firestoreConfig: saved?.firestoreConfig || base.firestoreConfig || null,
   };
@@ -908,6 +914,13 @@ async function getFirestoreContext() {
             label: 'Cloud Firestore Live Sync',
             error: '',
           });
+          if (typeof getDocFromServer === 'function') {
+            void getDocFromServer(doc(db, 'test', 'connection')).catch((error) => {
+              if (error instanceof Error && error.message.includes('the client is offline')) {
+                console.error('Please check your Firebase configuration.');
+              }
+            });
+          }
         }
 
         return firestoreContext;
@@ -1679,6 +1692,16 @@ const recentlyUpdatedUsers = new Map();
 const forceSyncListeners = new Set();
 let activeTargetMobile = '';
 
+function isRecentlyDeleted(uname) {
+  const exp = recentlyDeletedUsers.get(uname);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    recentlyDeletedUsers.delete(uname);
+    return false;
+  }
+  return true;
+}
+
 // --------------------------------------------
 // Unified Store API (Zero AI Studio Dependency — GitHub Pages & Cross-Branch Ready)
 // --------------------------------------------
@@ -1706,6 +1729,7 @@ const store = {
       return { success: false, message: 'Please enter a valid Firebase Realtime Database URL ending in .firebaseio.com' };
     }
     const baseCfg = DEFAULT_CLOUD_CONFIG || {};
+    const defaultMode = baseCfg.firestoreConfig?.projectId ? 'firestore' : 'standalone';
     const nextCfg = cleanUrl
       ? {
           mode: 'rtdb',
@@ -1714,7 +1738,7 @@ const store = {
           firestoreConfig: baseCfg.firestoreConfig || null,
         }
       : {
-          mode: baseCfg.firestoreConfig?.projectId ? 'firestore' : 'standalone',
+          mode: defaultMode,
           rtdbUrl: '',
           namespace: 'af_p2',
           firestoreConfig: baseCfg.firestoreConfig || null,
@@ -1954,9 +1978,9 @@ const store = {
 
     await withTimeout(
       (async () => {
-        const fsCtx = firestoreContext || (await getFirestoreContext());
         const cfg = getActiveCloudConfig();
         const tasks = [];
+        const fsCtx = firestoreContext || (await getFirestoreContext());
         if (fsCtx) {
           tasks.push(
             fsCtx.fs
@@ -2144,7 +2168,9 @@ const store = {
     }
     if (userRecord.password !== password) {
       const failAct = pushLocalActivity(userRecord.username, 'login_failed', 'Failed login attempt (invalid password)', 'auth', 'failed', userRecord.mobile);
-      if (failAct) void fsCreateActivity(failAct).catch(() => {});
+      if (failAct) {
+        void fsCreateActivity(failAct).catch(() => {});
+      }
       broadcastSyncEvent('login_failed');
       return { success: false, message: 'Incorrect password!' };
     }
@@ -2170,24 +2196,18 @@ const store = {
     const act = pushLocalActivity(userRecord.username, 'login', 'User logged in successfully', 'auth', 'success', userRecord.mobile);
     broadcastSyncEvent('login');
 
+    const loginPatch = {
+      referralCode: resolvedRefCode,
+      lastLoginAt: now,
+      loginCount: nextCount,
+      loginHistory: nextHistory,
+    };
     const syncTasks = [
-      fsUpsertUser(userRecord.username, {
-        referralCode: resolvedRefCode,
-        lastLoginAt: now,
-        loginCount: nextCount,
-        loginHistory: nextHistory,
-      }).catch(() => {}),
+      fsUpsertUser(userRecord.username, loginPatch).catch(() => {}),
     ];
     if (act) syncTasks.push(fsCreateActivity(act).catch(() => {}));
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
-      syncTasks.push(
-        rtdbFetch(`users/${encodeURIComponent(toDocId(userRecord.username))}`, 'PATCH', {
-          referralCode: resolvedRefCode,
-          lastLoginAt: now,
-          loginCount: nextCount,
-          loginHistory: nextHistory,
-        })
-      );
+      syncTasks.push(rtdbFetch(`users/${encodeURIComponent(toDocId(userRecord.username))}`, 'PATCH', loginPatch));
       if (act) syncTasks.push(rtdbFetch(`activityLogs/${encodeURIComponent(act.id)}`, 'PUT', act));
     }
     await withTimeout(Promise.allSettled(syncTasks), 2500);
@@ -2202,6 +2222,7 @@ const store = {
 
   async getUserProfile(u) {
     if (!u || u === 'demo') return null;
+    const cfg = getActiveCloudConfig();
     try {
       const fsUser = await fsFindUser(u, false);
       if (fsUser) {
@@ -2220,7 +2241,6 @@ const store = {
         return res.data.user;
       }
     }
-    const cfg = getActiveCloudConfig();
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       const r = await rtdbFetch(`users/${encodeURIComponent(toDocId(u))}`, 'GET');
       if (r.ok && r.data) {
@@ -2708,6 +2728,7 @@ const store = {
     };
 
     const setupRemote = async () => {
+      const cfg = getActiveCloudConfig();
       const [ctx, hasBackend] = await Promise.all([getFirestoreContext(), isExpressBackendAvailable()]);
       if (stopped || deletedNotified) return;
       if (ctx && !firestoreQuotaBlocked && u && u !== 'demo') {
@@ -2715,8 +2736,6 @@ const store = {
         attachDocSnapshot(ctx, boundDocId);
         attachTombstoneSnapshot(ctx);
       }
-
-      const cfg = getActiveCloudConfig();
 
       const fetchExpressProfile = async () => {
         if (stopped || deletedNotified || backendAvailable !== true || !u || u === 'demo') return;
@@ -2792,7 +2811,7 @@ const store = {
         if (stopped || deletedNotified) return;
         if (!force && typeof document !== 'undefined' && document.hidden) return;
         const now = Date.now();
-        if (force && now - lastForcedTickAt < 10000) return;
+        if (force && now - lastForcedTickAt < 2000) return;
         if (force) lastForcedTickAt = now;
 
         const okBackend = await isExpressBackendAvailable();
@@ -2819,8 +2838,13 @@ const store = {
       let pollTickCount = 0;
       pollTimer = setInterval(() => {
         pollTickCount += 1;
-        const isRtdb = getActiveCloudConfig().mode === 'rtdb';
-        if (isRtdb || (backendAvailable === true && !sseSource) || (!fsLiveHealthy && !firestoreQuotaBlocked && pollTickCount % 5 === 0)) {
+        const activeMode = getActiveCloudConfig().mode;
+        const isRtdb = activeMode === 'rtdb';
+        if (
+          isRtdb ||
+          (backendAvailable === true && !sseSource) ||
+          (!fsLiveHealthy && !firestoreQuotaBlocked && pollTickCount % 5 === 0)
+        ) {
           void tick(false);
         }
       }, 3000);
@@ -2950,8 +2974,8 @@ const store = {
     };
 
     const setupRemote = async () => {
-      const [, hasBackend] = await Promise.all([setupFirestore(), isExpressBackendAvailable()]);
       const cfg = getActiveCloudConfig();
+      const [, hasBackend] = await Promise.all([setupFirestore(), isExpressBackendAvailable()]);
       if (stopped) return;
 
       const fetchExpressUtrs = async () => {
@@ -2991,7 +3015,7 @@ const store = {
         if (stopped) return;
         if (!force && typeof document !== 'undefined' && document.hidden) return;
         const now = Date.now();
-        if (force && now - lastForcedTickAt < 10000) return;
+        if (force && now - lastForcedTickAt < 2000) return;
         if (force) lastForcedTickAt = now;
 
         const okBackend = await isExpressBackendAvailable();
@@ -3018,8 +3042,13 @@ const store = {
       let pollTickCount = 0;
       pollTimer = setInterval(() => {
         pollTickCount += 1;
-        const isRtdb = getActiveCloudConfig().mode === 'rtdb';
-        if (isRtdb || (backendAvailable === true && !sseSource) || (!fsLiveHealthy && !firestoreQuotaBlocked && pollTickCount % 5 === 0)) {
+        const activeMode = getActiveCloudConfig().mode;
+        const isRtdb = activeMode === 'rtdb';
+        if (
+          isRtdb ||
+          (backendAvailable === true && !sseSource) ||
+          (!fsLiveHealthy && !firestoreQuotaBlocked && pollTickCount % 5 === 0)
+        ) {
           void tick(false);
         }
       }, 3000);
@@ -3057,6 +3086,7 @@ const store = {
     let pollTimer = null;
     let unsubByCode = null;
     let unsubByUser = null;
+    let onlineHandler = null;
     let focusHandler = null;
     let visibilityHandler = null;
     const cleanUser = String(u || '').trim();
@@ -3217,7 +3247,7 @@ const store = {
         if (stopped) return;
         if (!force && typeof document !== 'undefined' && document.hidden) return;
         const now = Date.now();
-        if (force && now - lastForcedTickAt < 10000) return;
+        if (force && now - lastForcedTickAt < 2000) return;
         if (force) lastForcedTickAt = now;
         if (!fsLiveHealthy && !firestoreQuotaBlocked) {
           await fetchFsOnce();
@@ -3227,10 +3257,12 @@ const store = {
         }
       };
 
-      pollTimer = setInterval(() => void tick(false), 30000);
+      pollTimer = setInterval(() => void tick(false), 15000);
       if (typeof window !== 'undefined') {
         focusHandler = () => void tick(true);
+        onlineHandler = () => void tick(true);
         window.addEventListener('focus', focusHandler);
+        window.addEventListener('online', onlineHandler);
       }
       if (typeof document !== 'undefined') {
         visibilityHandler = () => {
@@ -3249,6 +3281,7 @@ const store = {
       if (typeof unsubByUser === 'function') unsubByUser();
       if (pollTimer) clearInterval(pollTimer);
       if (focusHandler && typeof window !== 'undefined') window.removeEventListener('focus', focusHandler);
+      if (onlineHandler && typeof window !== 'undefined') window.removeEventListener('online', onlineHandler);
       if (visibilityHandler && typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibilityHandler);
     };
   },
@@ -3284,14 +3317,16 @@ const store = {
       ...(cleanContact && !users[u]?.mobile ? { mobile: cleanContact } : {}),
     };
     const tasks = [
-      fsUpsertUser(u, userPatch).catch((err) => {
-        console.error('Firestore saveAccountDetails error:', err);
-      }),
       apiJson('/api/users/bank-details', {
         method: 'POST',
         body: JSON.stringify({ username: u, details: sanitized }),
       }),
     ];
+    tasks.push(
+      fsUpsertUser(u, userPatch).catch((err) => {
+        console.error('Firestore saveAccountDetails error:', err);
+      })
+    );
     if (act) {
       tasks.push(
         fsCreateActivity(act).catch((err) => {
@@ -3327,14 +3362,16 @@ const store = {
 
     const cfg = getActiveCloudConfig();
     const tasks = [
-      fsUpsertUser(u, { autodebitDetails: sanitized }).catch((err) => {
-        console.error('Firestore saveAutodebitDetails error:', err);
-      }),
       apiJson('/api/users/autodebit', {
         method: 'POST',
         body: JSON.stringify({ username: u, details: sanitized }),
       }),
     ];
+    tasks.push(
+      fsUpsertUser(u, { autodebitDetails: sanitized }).catch((err) => {
+        console.error('Firestore saveAutodebitDetails error:', err);
+      })
+    );
     if (act) {
       tasks.push(
         fsCreateActivity(act).catch((err) => {
@@ -3409,10 +3446,10 @@ const store = {
     broadcastSyncEvent(isBonusWithdraw ? 'bonus_withdraw' : 'utr_submitted');
 
     void (async () => {
-      const fsCtx = firestoreContext || (await getFirestoreContext());
       const cfg = getActiveCloudConfig();
       const tasks = [];
 
+      const fsCtx = firestoreContext || (await getFirestoreContext());
       if (fsCtx) {
         tasks.push(
           fsCtx.fs.setDoc(fsCtx.fs.doc(fsCtx.db, COLLECTIONS.utrs, entry.id), entry).catch((err) => {
@@ -3511,22 +3548,23 @@ const store = {
     broadcastSyncEvent(localFinalized ? 'activation_already_approved' : 'activation_pending');
 
     void (async () => {
+      const cfg = getActiveCloudConfig();
       let alreadyFinalized = localFinalized;
       if (!alreadyFinalized && !forcePending) {
         try {
-          const [expRes, fsRes] = await Promise.all([
+          const [expRes, remoteRes] = await Promise.all([
             backendAvailable === true ? apiJson(`/api/users/profile/${encodeURIComponent(u)}`) : Promise.resolve(null),
             fsFindUser(u, false).catch(() => null),
           ]);
           const expU = expRes?.ok && expRes.data?.user ? expRes.data.user : null;
-          const isRemoteFinal = [expU, fsRes].some(
+          const isRemoteFinal = [expU, remoteRes].some(
             (r) =>
               r &&
               ((r.activated === true && r.activationStatus === 'approved') || r.activationStatus === 'rejected')
           );
           if (isRemoteFinal) {
             alreadyFinalized = true;
-            const win = [fsRes, expU].find(
+            const win = [remoteRes, expU].find(
               (r) => r && ((r.activated === true && r.activationStatus === 'approved') || r.activationStatus === 'rejected')
             );
             const curUsers = getLocalUsersMap();
@@ -3551,7 +3589,6 @@ const store = {
             ...(code ? { activationCode: String(code).slice(0, 32) } : {}),
           };
 
-      const cfg = getActiveCloudConfig();
       const tasks = [];
       if (Object.keys(patch).length > 0) {
         tasks.push(fsUpsertUser(u, patch).catch(() => {}));
@@ -3630,18 +3667,20 @@ const store = {
 
     const cfg = getActiveCloudConfig();
     const tasks = [
+      apiJson('/api/users/transaction', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    ];
+    tasks.push(
       fsUpsertUser(uname, {
         balance: safeNum(payload.balance),
         commission: safeNum(payload.commission),
         transactions: nextTxns,
       }).catch((err) => {
         console.error('Firestore recordTransaction user error:', err);
-      }),
-      apiJson('/api/users/transaction', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
-    ];
+      })
+    );
     if (smsEntry) {
       tasks.push(
         fsCreateSms(smsEntry).catch((err) => {
@@ -3719,9 +3758,6 @@ const store = {
     };
     const cfg = getActiveCloudConfig();
     const tasks = [
-      fsUpsertUser(cleanUname, fsPatch).catch((err) => {
-        console.error('Firestore updateRunState error:', err);
-      }),
       apiJson('/api/users/run-state', {
         method: 'POST',
         body: JSON.stringify({
@@ -3731,6 +3767,11 @@ const store = {
         }),
       }),
     ];
+    tasks.push(
+      fsUpsertUser(cleanUname, fsPatch).catch((err) => {
+        console.error('Firestore updateRunState error:', err);
+      })
+    );
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       tasks.push(rtdbFetch(`users/${encodeURIComponent(toDocId(cleanUname))}`, 'PATCH', fsPatch));
     }
@@ -3783,14 +3824,16 @@ const store = {
     };
     const cfg = getActiveCloudConfig();
     const tasks = [
-      fsUpsertUser(u, resetPatch).catch((err) => {
-        console.error('Firestore removeBankData error:', err);
-      }),
       apiJson('/api/users/remove-bank', {
         method: 'POST',
         body: JSON.stringify({ username: u }),
       }),
     ];
+    tasks.push(
+      fsUpsertUser(u, resetPatch).catch((err) => {
+        console.error('Firestore removeBankData error:', err);
+      })
+    );
     if (act) {
       tasks.push(
         fsCreateActivity(act).catch((err) => {
@@ -4038,7 +4081,7 @@ const store = {
       const activityLogs = mergeById(
         [fsHasLogsSnapshot ? [] : getLocalActivityLogs(), expressState.activityLogs, fsState.activityLogs],
         false
-      );
+      ).filter((l) => l && !isTombstoneLogEntry(l));
       const smsLogs = mergeById([fsHasSmsSnapshot ? [] : getLocalSmsLogs(), expressState.smsLogs, fsState.smsLogs], false);
 
       saveLocalUsersMap(mergedUsers);
@@ -4337,7 +4380,8 @@ const store = {
 
       if (typeof window !== 'undefined') {
         onlineHandler = () => {
-          if (stopped || firestoreQuotaBlocked) return;
+          if (stopped) return;
+          if (firestoreQuotaBlocked) return;
           reconnectAttempt = 0;
           if (!fsAttached || fsDegraded) {
             void setupFirestore(true);
@@ -4494,6 +4538,7 @@ const store = {
   },
 
   async adminApproveUtr(utrId, uname, itemHint = null, customMessage = '') {
+    const cfg = getActiveCloudConfig();
     const utrs = getLocalUtrs();
     let item = utrs.find((u) => u && (u.id === utrId || u.utr === utrId)) || itemHint || null;
 
@@ -4627,7 +4672,6 @@ const store = {
       if (act) tasks.push(fsCreateActivity(act).catch(() => {}));
     }
 
-    const cfg = getActiveCloudConfig();
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       if (item?.id) tasks.push(rtdbFetch(`utrs/${encodeURIComponent(item.id)}`, 'PATCH', { status: nextStatus }));
       if (resolvedUname) {
@@ -4648,6 +4692,7 @@ const store = {
   },
 
   async adminRejectUtr(utrId, uname, itemHint = null, customMessage = '') {
+    const cfg = getActiveCloudConfig();
     const rejectMsg = String(customMessage || '').trim().slice(0, 300) || 'ADMIN REJECTED YOUR PAYMENT. KINDLY PAY THE CHARGES AND RUN.';
     const utrs = getLocalUtrs();
     let item = utrs.find((u) => u && (u.id === utrId || u.utr === utrId)) || itemHint || null;
@@ -4681,13 +4726,13 @@ const store = {
 
     broadcastSyncEvent('admin_reject_utr');
 
-    const fsCtx = firestoreContext || (await getFirestoreContext());
     const tasks = [
       adminApiJson('/api/admin/utr/reject', {
         method: 'POST',
         body: JSON.stringify({ utrId, username: resolvedUname, utrRecord: item, message: rejectMsg }),
       }),
     ];
+    const fsCtx = firestoreContext || (await getFirestoreContext());
     if (fsCtx) {
       const targetDocId = sanitizeSafeId(String(item?.id || utrId || ''), 'WTH');
       const utrNum = String(item?.utr || '').trim();
@@ -4737,7 +4782,6 @@ const store = {
       if (act) tasks.push(fsCreateActivity(act).catch(() => {}));
     }
 
-    const cfg = getActiveCloudConfig();
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       if (item?.id) tasks.push(rtdbFetch(`utrs/${encodeURIComponent(item.id)}`, 'PATCH', { status: nextStatus }));
       if (resolvedUname) {
@@ -4796,16 +4840,14 @@ const store = {
     broadcastSyncEvent('admin_approve_user');
 
     const cfg = getActiveCloudConfig();
+    const approvePatch = {
+      activated: true,
+      activationStatus: 'approved',
+      rejectionMessage: noteMsg,
+      firebasePhoneUid: encodeRunStateMarker(users[uname], baseUser?.firebasePhoneUid),
+      ...runPatch,
+    };
     const tasks = [
-      fsUpsertUser(uname, {
-        activated: true,
-        activationStatus: 'approved',
-        rejectionMessage: noteMsg,
-        firebasePhoneUid: encodeRunStateMarker(users[uname], baseUser?.firebasePhoneUid),
-        ...runPatch,
-      }).catch((err) => {
-        console.error('Firestore adminApproveUserPanel error:', err);
-      }),
       adminApiJson('/api/admin/approve-user', {
         method: 'POST',
         body: JSON.stringify({ username: uname, message: noteMsg }),
@@ -4816,6 +4858,11 @@ const store = {
           saveLocalUsersMap(curUsers);
           syncUserStatsToLocalKeys(curUsers[uname]);
         }
+      }),
+    ];
+    tasks.push(
+      fsUpsertUser(uname, approvePatch).catch((err) => {
+        console.error('Firestore adminApproveUserPanel error:', err);
       }),
       (async () => {
         try {
@@ -4835,8 +4882,8 @@ const store = {
             );
           }
         } catch {}
-      })(),
-    ];
+      })()
+    );
     if (act) tasks.push(fsCreateActivity(act).catch(() => {}));
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       tasks.push(
@@ -4882,14 +4929,12 @@ const store = {
     broadcastSyncEvent('admin_reject_user');
 
     const cfg = getActiveCloudConfig();
+    const rejectPatch = {
+      activated: false,
+      activationStatus: 'rejected',
+      rejectionMessage: msg,
+    };
     const tasks = [
-      fsUpsertUser(uname, {
-        activated: false,
-        activationStatus: 'rejected',
-        rejectionMessage: msg,
-      }).catch((err) => {
-        console.error('Firestore adminRejectUserPayment error:', err);
-      }),
       adminApiJson('/api/admin/reject-user', {
         method: 'POST',
         body: JSON.stringify({ username: uname, message: msg }),
@@ -4899,6 +4944,11 @@ const store = {
           curUsers[uname] = res.data.user;
           saveLocalUsersMap(curUsers);
         }
+      }),
+    ];
+    tasks.push(
+      fsUpsertUser(uname, rejectPatch).catch((err) => {
+        console.error('Firestore adminRejectUserPayment error:', err);
       }),
       (async () => {
         try {
@@ -4917,17 +4967,11 @@ const store = {
             );
           }
         } catch {}
-      })(),
-    ];
+      })()
+    );
     if (act) tasks.push(fsCreateActivity(act).catch(() => {}));
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
-      tasks.push(
-        rtdbFetch(`users/${encodeURIComponent(toDocId(uname))}`, 'PATCH', {
-          activated: false,
-          activationStatus: 'rejected',
-          rejectionMessage: msg,
-        })
-      );
+      tasks.push(rtdbFetch(`users/${encodeURIComponent(toDocId(uname))}`, 'PATCH', rejectPatch));
     }
     await Promise.allSettled(tasks);
     broadcastSyncEvent('admin_reject_user');
@@ -4958,9 +5002,6 @@ const store = {
 
     const cfg = getActiveCloudConfig();
     const tasks = [
-      fsUpsertUser(cleanUname, { rejectionMessage: cleanMsg }).catch((err) => {
-        console.error('Firestore adminSendUserMessage error:', err);
-      }),
       adminApiJson('/api/admin/user-message', {
         method: 'POST',
         body: JSON.stringify({ username: cleanUname, message: cleanMsg }),
@@ -4972,6 +5013,11 @@ const store = {
         }
       }),
     ];
+    tasks.push(
+      fsUpsertUser(cleanUname, { rejectionMessage: cleanMsg }).catch((err) => {
+        console.error('Firestore adminSendUserMessage error:', err);
+      })
+    );
     if (act) tasks.push(fsCreateActivity(act).catch(() => {}));
     if (cfg.mode === 'rtdb' && cfg.rtdbUrl) {
       tasks.push(rtdbFetch(`users/${encodeURIComponent(toDocId(cleanUname))}`, 'PATCH', { rejectionMessage: cleanMsg }));
@@ -4997,7 +5043,6 @@ const store = {
     purgeLocalUserCache(cleanUname);
     broadcastSyncEvent('admin_delete_user');
 
-    const fsCtx = await getFirestoreContext();
     const cfg = getActiveCloudConfig();
     const tasks = [
       adminApiJson('/api/admin/delete-user', {
@@ -5005,6 +5050,7 @@ const store = {
         body: JSON.stringify({ username: cleanUname }),
       }),
     ];
+    const fsCtx = await getFirestoreContext();
     if (fsCtx && cleanUname) {
       const docId = toDocId(cleanUname);
       const tombId = getDeletedTombstoneDocId(cleanUname);
@@ -5058,13 +5104,13 @@ const store = {
     saveLocalActivityLogs([]);
     broadcastSyncEvent('admin_clear_logs');
 
-    const fsCtx = await getFirestoreContext();
     const cfg = getActiveCloudConfig();
     const tasks = [
       adminApiJson('/api/admin/clear-logs', {
         method: 'POST',
       }),
     ];
+    const fsCtx = await getFirestoreContext();
     if (fsCtx) {
       tasks.push(
         fsCtx.fs

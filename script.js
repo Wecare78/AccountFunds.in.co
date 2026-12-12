@@ -1916,8 +1916,8 @@ function sanitizeUtrInput(input) {
     return cleaned;
 }
 
-const DEMO_UPI_ID_1 = 'panneltest0@ptyes';
-const DEMO_UPI_ID_2 = 'malikpay0@fam';
+const DEMO_UPI_ID_1 = 'panneltest0@ptaxis';
+const DEMO_UPI_ID_2 = 'paymalik1@fam';
 
 function setupCopyButton(button, upiId, messageElement) {
     if (!button) return;
@@ -5212,9 +5212,9 @@ if (document.getElementById('welcomeMessage')) {
             if (activeBadgeEl) {
                 activeBadgeEl.textContent = `Paying to: ${upi}`;
             }
-            const encUpi = encodeURIComponent(upi);
+            const encUpi = encodeURIComponent(upi).replace(/%40/g, '@');
             const encPn = encodeURIComponent('Account Funds');
-            const encNote = encodeURIComponent(`Account Funds ₹${amount} Payment`);
+            const encNote = encodeURIComponent(`Account Funds Rs ${amount} Payment`);
             const amtStr = String(amount);
             rootEl.querySelectorAll('.upi-app-btn[data-upi-app]').forEach((link) => {
                 const appKey = link.getAttribute('data-upi-app');
@@ -6032,7 +6032,7 @@ if (document.getElementById('welcomeMessage')) {
 
                         <div class="upi-qr-pay-card" aria-label="Scan QR Code to Pay ₹199">
                             <div class="upi-qr-thumb">
-                                <img src="./assets/aistudio/scanner_bd369b56.jpg" alt="Scan QR Code to Pay ₹199" loading="eager">
+                                <img src="./assets/aistudio/scanner_1234_659b3c45.jpeg" alt="Scan QR Code to Pay ₹199" loading="eager">
                             </div>
                             <div class="upi-qr-details">
                                 <span class="upi-qr-badge">OR SCAN &amp; PAY ₹199</span>
