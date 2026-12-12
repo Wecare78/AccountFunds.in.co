@@ -1919,44 +1919,51 @@ function sanitizeUtrInput(input) {
 const DEMO_UPI_ID_1 = 'panneltest0@ptaxis';
 const DEMO_UPI_ID_2 = 'paymalik1@fam';
 
+function copyTextSafely(text) {
+    const val = String(text || '');
+    if (!val) return Promise.resolve(false);
+    let copiedSync = false;
+    try {
+        const temp = document.createElement('textarea');
+        temp.value = val;
+        temp.setAttribute('readonly', '');
+        temp.style.position = 'fixed';
+        temp.style.top = '-9999px';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        temp.setSelectionRange(0, val.length);
+        copiedSync = document.execCommand('copy');
+        document.body.removeChild(temp);
+    } catch {}
+    if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(val).then(() => true).catch(() => copiedSync);
+    }
+    return Promise.resolve(copiedSync);
+}
+
+function showInlineCopyFeedback(messageElement, text, isError = false) {
+    const message = typeof messageElement === 'string'
+        ? document.getElementById(messageElement)
+        : messageElement;
+    if (!message) return;
+    message.textContent = text;
+    message.style.color = isError ? '#f87171' : '#4ade80';
+    clearTimeout(message.copyTimer);
+    message.copyTimer = setTimeout(() => {
+        message.textContent = '';
+    }, 3200);
+}
+
 function setupCopyButton(button, upiId, messageElement) {
     if (!button) return;
 
     button.addEventListener('click', async () => {
-        const message = typeof messageElement === 'string'
-            ? document.getElementById(messageElement)
-            : messageElement;
-
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(upiId || '');
-            } else {
-                const temp = document.createElement('textarea');
-                temp.value = upiId || '';
-                temp.setAttribute('readonly', '');
-                temp.style.position = 'fixed';
-                temp.style.opacity = '0';
-                document.body.appendChild(temp);
-                temp.select();
-                document.execCommand('copy');
-                document.body.removeChild(temp);
-            }
-
-            if (message) {
-                message.textContent = '✓ UPI ID copied';
-                clearTimeout(message.copyTimer);
-                message.copyTimer = setTimeout(() => {
-                    message.textContent = '';
-                }, 2000);
-            }
-        } catch (error) {
-            if (message) {
-                message.textContent = 'Copy failed. Please try again.';
-                clearTimeout(message.copyTimer);
-                message.copyTimer = setTimeout(() => {
-                    message.textContent = '';
-                }, 2000);
-            }
+        const ok = await copyTextSafely(upiId || '');
+        if (ok) {
+            showInlineCopyFeedback(messageElement, `✓ ${upiId} copied! Paste in your UPI app & pay`);
+        } else {
+            showInlineCopyFeedback(messageElement, 'Copy failed. Please copy UPI ID manually.', true);
         }
     });
 }
@@ -5203,35 +5210,100 @@ if (document.getElementById('welcomeMessage')) {
         });
     }
 
+    function getUpiAppOpenHref(appKey) {
+        const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+        const isAndroid = /Android/i.test(ua);
+        const isIos = /iPhone|iPad|iPod/i.test(ua);
+        if (isAndroid) {
+            if (appKey === 'phonepe') {
+                return 'intent://#Intent;scheme=phonepe;package=com.phonepe.app;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.phonepe.app;end;';
+            }
+            if (appKey === 'gpay') {
+                return 'intent://#Intent;scheme=tez;package=com.google.android.apps.nbu.paisa.user;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.google.android.apps.nbu.paisa.user;end;';
+            }
+            if (appKey === 'paytm') {
+                return 'intent://#Intent;scheme=paytmmp;package=net.one97.paytm;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dnet.one97.paytm;end;';
+            }
+            return 'intent://#Intent;scheme=bhim;package=in.org.npci.upiapp;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Din.org.npci.upiapp;end;';
+        }
+        if (isIos) {
+            if (appKey === 'phonepe') return 'phonepe://';
+            if (appKey === 'gpay') return 'gpay://';
+            if (appKey === 'paytm') return 'paytmmp://';
+            return 'bhim://';
+        }
+        if (appKey === 'phonepe') return 'phonepe://';
+        if (appKey === 'gpay') return 'tez://';
+        if (appKey === 'paytm') return 'paytmmp://';
+        return 'bhim://';
+    }
+
+    const qrZoomModal = document.getElementById('qrZoomModal');
+    const qrZoomCloseBtn = document.getElementById('qrZoomCloseBtn');
+    const qrZoomDoneBtn = document.getElementById('qrZoomDoneBtn');
+    const qrZoomImg = document.getElementById('qrZoomImg');
+    const qrZoomAmountBadge = document.getElementById('qrZoomAmountBadge');
+    const qrZoomUpiText = document.getElementById('qrZoomUpiText');
+    const qrZoomCopyBtn = document.getElementById('qrZoomCopyBtn');
+    const qrZoomCopyMsg = document.getElementById('qrZoomCopyMsg');
+    let activeQrZoomUpi = DEMO_UPI_ID_1;
+
+    function openQrZoomModal({ imgSrc, amount, upiId }) {
+        if (!qrZoomModal) return;
+        activeQrZoomUpi = upiId || DEMO_UPI_ID_1;
+        if (qrZoomImg && imgSrc) qrZoomImg.src = imgSrc;
+        if (qrZoomAmountBadge) qrZoomAmountBadge.textContent = `Pay ₹${amount || 399}`;
+        if (qrZoomUpiText) qrZoomUpiText.textContent = activeQrZoomUpi;
+        if (qrZoomCopyMsg) qrZoomCopyMsg.textContent = '';
+        qrZoomModal.style.display = 'flex';
+    }
+
+    function closeQrZoomModal() {
+        if (qrZoomModal) qrZoomModal.style.display = 'none';
+    }
+
+    if (qrZoomCloseBtn) qrZoomCloseBtn.addEventListener('click', closeQrZoomModal);
+    if (qrZoomDoneBtn) qrZoomDoneBtn.addEventListener('click', closeQrZoomModal);
+    if (qrZoomModal) {
+        qrZoomModal.addEventListener('click', (evt) => {
+            if (evt.target === qrZoomModal) closeQrZoomModal();
+        });
+    }
+    if (qrZoomCopyBtn) {
+        qrZoomCopyBtn.addEventListener('click', async () => {
+            const ok = await copyTextSafely(activeQrZoomUpi);
+            if (ok) {
+                showInlineCopyFeedback(qrZoomCopyMsg, `✓ ${activeQrZoomUpi} copied! Paste in your UPI app & pay`);
+            } else {
+                showInlineCopyFeedback(qrZoomCopyMsg, 'Copy failed. Please copy UPI ID manually.', true);
+            }
+        });
+    }
+    document.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Escape' && qrZoomModal && qrZoomModal.style.display === 'flex') {
+            closeQrZoomModal();
+        }
+    });
+
     function setupSelectableUpiBox(rootEl, amount, activeBadgeEl, defaultUpiId = DEMO_UPI_ID_1) {
         if (!rootEl) return;
         let selectedUpi = defaultUpiId;
+        const copyMsgEl = rootEl.querySelector('.copyMessage');
 
         const updateAppLinks = (upi) => {
             selectedUpi = upi;
+            rootEl.dataset.selectedUpi = upi;
             if (activeBadgeEl) {
-                activeBadgeEl.textContent = `Paying to: ${upi}`;
+                activeBadgeEl.textContent = `Auto-Copy: ${upi}`;
             }
-            const encUpi = encodeURIComponent(upi).replace(/%40/g, '@');
-            const encPn = encodeURIComponent('Account Funds');
-            const encNote = encodeURIComponent(`Account Funds Rs ${amount} Payment`);
-            const amtStr = String(amount);
             rootEl.querySelectorAll('.upi-app-btn[data-upi-app]').forEach((link) => {
                 const appKey = link.getAttribute('data-upi-app');
-                if (appKey === 'phonepe') {
-                    link.href = `phonepe://pay?pa=${encUpi}&pn=${encPn}&am=${amtStr}&cu=INR&tn=${encNote}`;
-                } else if (appKey === 'gpay') {
-                    link.href = `tez://upi/pay?pa=${encUpi}&pn=${encPn}&am=${amtStr}&cu=INR&tn=${encNote}`;
-                } else if (appKey === 'paytm') {
-                    link.href = `paytmmp://pay?pa=${encUpi}&pn=${encPn}&am=${amtStr}&cu=INR&tn=${encNote}`;
-                } else {
-                    link.href = `upi://pay?pa=${encUpi}&pn=${encPn}&am=${amtStr}&cu=INR&tn=${encNote}`;
-                }
+                link.href = getUpiAppOpenHref(appKey);
             });
         };
 
         const cards = rootEl.querySelectorAll('.upi-select-card[data-upi-select]');
-        const selectCard = (targetCard) => {
+        const selectCard = (targetCard, userTriggered = false) => {
             const upi = targetCard.getAttribute('data-upi-select');
             if (!upi) return;
             cards.forEach((c) => {
@@ -5241,17 +5313,24 @@ if (document.getElementById('welcomeMessage')) {
                 if (pill) pill.textContent = isThis ? 'Selected' : 'Select';
             });
             updateAppLinks(upi);
+            if (userTriggered) {
+                void copyTextSafely(upi).then((ok) => {
+                    if (ok) {
+                        showInlineCopyFeedback(copyMsgEl, `✓ ${upi} auto-copied! Open UPI app, paste UPI ID & pay ₹${amount}`);
+                    }
+                });
+            }
         };
 
         cards.forEach((card) => {
             card.addEventListener('click', (evt) => {
                 if (evt.target && evt.target.closest('.copy-upi-btn')) return;
-                selectCard(card);
+                selectCard(card, true);
             });
             card.addEventListener('keydown', (evt) => {
                 if (evt.key === 'Enter' || evt.key === ' ') {
                     evt.preventDefault();
-                    selectCard(card);
+                    selectCard(card, true);
                 }
             });
         });
@@ -5263,16 +5342,44 @@ if (document.getElementById('welcomeMessage')) {
         });
 
         rootEl.querySelectorAll('.upi-app-btn[data-upi-app]').forEach((btn) => {
-            btn.addEventListener('click', () => {
+            btn.addEventListener('click', (evt) => {
                 const nameEl = btn.querySelector('.upi-app-name');
                 const appLabel = nameEl ? nameEl.textContent : 'UPI App';
-                showAppToast(`Opening ${appLabel} for ₹${amount} (${selectedUpi})...`, 'info');
+                void copyTextSafely(selectedUpi);
+                showInlineCopyFeedback(copyMsgEl, `✓ ${selectedUpi} copied! Paste in ${appLabel} & pay ₹${amount}`);
+                const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+                const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(ua);
+                if (!isMobileDevice) {
+                    evt.preventDefault();
+                    showAppToast(`✓ ${selectedUpi} copied! Open ${appLabel} on your phone → To UPI ID → paste & pay ₹${amount}.`, 'info');
+                } else {
+                    showAppToast(`✓ ${selectedUpi} copied! Opening ${appLabel} — paste UPI ID & pay ₹${amount}.`, 'info');
+                }
             });
         });
 
+        const qrCard = rootEl.querySelector('.upi-qr-pay-card[data-qr-zoom="true"]');
+        if (qrCard) {
+            const handleOpenQr = () => {
+                const img = qrCard.querySelector('img');
+                openQrZoomModal({
+                    imgSrc: img ? img.getAttribute('src') : './assets/aistudio/scanner_1234_659b3c45.jpeg',
+                    amount,
+                    upiId: selectedUpi,
+                });
+            };
+            qrCard.addEventListener('click', handleOpenQr);
+            qrCard.addEventListener('keydown', (evt) => {
+                if (evt.key === 'Enter' || evt.key === ' ') {
+                    evt.preventDefault();
+                    handleOpenQr();
+                }
+            });
+        }
+
         const initialSelected = rootEl.querySelector('.upi-select-card.is-selected') || cards[0];
         if (initialSelected) {
-            selectCard(initialSelected);
+            selectCard(initialSelected, false);
         } else {
             updateAppLinks(defaultUpiId);
         }
@@ -6002,7 +6109,7 @@ if (document.getElementById('welcomeMessage')) {
                         <h4>SETTLEMENT FEE</h4>
                         <span class="payment-amount-pill">₹199 Settlement Fee</span>
                     </div>
-                    <p class="upgrade-panel-subtitle">Select a UPI ID below and tap your UPI App to pay <strong>₹199</strong> directly for <strong>${holderName}</strong>. After Admin verifies your 12-digit UTR, your official Commission Receipt will be issued.</p>
+                    <p class="upgrade-panel-subtitle">Select a UPI ID below (auto-copied), then open any UPI app and <strong>paste the UPI ID</strong> manually to pay <strong>₹199</strong> for <strong>${holderName}</strong>. After Admin verifies your 12-digit UTR, your official Commission Receipt will be issued.</p>
 
                     <div class="upi-section" id="upgradeUpiBox">
                         <label class="upgrade-upi-label">Step A: Select UPI ID &amp; Pay ₹199</label>
@@ -6030,43 +6137,46 @@ if (document.getElementById('welcomeMessage')) {
 
                         <div class="copyMessage" id="upgradeCopyMsg_199"></div>
 
-                        <div class="upi-qr-pay-card" aria-label="Scan QR Code to Pay ₹199">
+                        <div class="upi-qr-pay-card" data-qr-zoom="true" data-qr-amount="199" role="button" tabindex="0" aria-label="Scan or Take Screenshot of QR and Pay ₹199 — Tap to Enlarge">
                             <div class="upi-qr-thumb">
-                                <img src="./assets/aistudio/scanner_1234_659b3c45.jpeg" alt="Scan QR Code to Pay ₹199" loading="eager">
+                                <img src="./assets/aistudio/scanner_1234_659b3c45.jpeg" alt="Scan or Take Screenshot of QR Code to Pay ₹199" loading="eager">
                             </div>
                             <div class="upi-qr-details">
-                                <span class="upi-qr-badge">OR SCAN &amp; PAY ₹199</span>
-                                <strong>Scan QR via Any UPI App</strong>
+                                <span class="upi-qr-badge">OR SCAN / SCREENSHOT QR · ₹199</span>
+                                <strong>Scan or Take Screenshot of QR and Pay</strong>
                                 <small>PhonePe • GPay • Paytm • BHIM</small>
-                                <span class="upi-qr-tip">After payment, enter 12-digit UTR below</span>
+                                <span class="upi-qr-tip">🔍 Tap QR to enlarge • Enter 12-digit UTR below</span>
                             </div>
                         </div>
 
                         <div class="upi-apps-launcher" id="upgradeUpiAppsLauncher">
                             <div class="upi-apps-header">
-                                <span>Pay ₹199 Directly via UPI App</span>
-                                <small class="mono-font" id="upgradeActiveUpiBadge">Paying to: ${DEMO_UPI_ID_1}</small>
+                                <span>Open UPI App &amp; Paste UPI ID (₹199)</span>
+                                <small class="mono-font" id="upgradeActiveUpiBadge">Auto-Copy: ${DEMO_UPI_ID_1}</small>
+                            </div>
+                            <div class="upi-paste-hint">
+                                Selected UPI ID auto-copies on tap. Open app → go to <strong>To UPI ID / Bank</strong> → paste UPI ID &amp; pay <strong>₹199</strong>.
                             </div>
                             <div class="upi-apps-grid" data-pay-amount="199" data-pay-note="Account Funds Commission Release">
-                                <a href="phonepe://pay?pa=${DEMO_UPI_ID_1}&pn=Account%20Funds&am=199&cu=INR&tn=Limit%20Upgrade" class="upi-app-btn upi-app-phonepe" data-upi-app="phonepe">
+                                <a href="phonepe://" class="upi-app-btn upi-app-phonepe" data-upi-app="phonepe">
                                     <span class="upi-app-icon" aria-hidden="true">
                                         <svg width="24" height="24" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#5F259F"/><text x="20" y="27" font-size="22" font-weight="900" fill="#FFFFFF" text-anchor="middle" font-family="Arial, sans-serif">पे</text></svg>
                                     </span>
                                     <span class="upi-app-name">PhonePe</span>
                                 </a>
-                                <a href="tez://upi/pay?pa=${DEMO_UPI_ID_1}&pn=Account%20Funds&am=199&cu=INR&tn=Limit%20Upgrade" class="upi-app-btn upi-app-gpay" data-upi-app="gpay">
+                                <a href="tez://" class="upi-app-btn upi-app-gpay" data-upi-app="gpay">
                                     <span class="upi-app-icon" aria-hidden="true">
                                         <svg width="24" height="24" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#FFFFFF"/><path d="M28.4 20.4c0-.6-.1-1.3-.2-1.9H20v3.6h4.7c-.2 1.1-.8 2-1.7 2.6v2.2h2.8c1.6-1.5 2.6-3.7 2.6-6.5z" fill="#4285F4"/><path d="M20 29c2.4 0 4.4-.8 5.8-2.1l-2.8-2.2c-.8.5-1.8.8-3 .8-2.3 0-4.3-1.6-5-3.7h-2.9v2.3C13.6 27 16.6 29 20 29z" fill="#34A853"/><path d="M15 21.8c-.2-.5-.3-1.1-.3-1.8s.1-1.3.3-1.8v-2.3h-2.9c-.6 1.2-1 2.6-1 4.1s.4 2.9 1 4.1l2.9-2.3z" fill="#FBBC05"/><path d="M20 14.5c1.3 0 2.5.4 3.4 1.3l2.5-2.5C24.4 11.8 22.4 11 20 11c-3.4 0-6.4 2-7.9 4.9l2.9 2.3c.7-2.1 2.7-3.7 5-3.7z" fill="#EA4335"/></svg>
                                     </span>
                                     <span class="upi-app-name">Google Pay</span>
                                 </a>
-                                <a href="paytmmp://pay?pa=${DEMO_UPI_ID_1}&pn=Account%20Funds&am=199&cu=INR&tn=Limit%20Upgrade" class="upi-app-btn upi-app-paytm" data-upi-app="paytm">
+                                <a href="paytmmp://" class="upi-app-btn upi-app-paytm" data-upi-app="paytm">
                                     <span class="upi-app-icon" aria-hidden="true">
                                         <svg width="24" height="24" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#00BAF2"/><rect x="4" y="12" width="32" height="16" rx="4" fill="#002E6E"/><text x="20" y="23.5" font-size="9.5" font-weight="900" fill="#FFFFFF" text-anchor="middle" font-family="Arial, sans-serif">Paytm</text></svg>
                                     </span>
                                     <span class="upi-app-name">Paytm</span>
                                 </a>
-                                <a href="upi://pay?pa=${DEMO_UPI_ID_1}&pn=Account%20Funds&am=199&cu=INR&tn=Limit%20Upgrade" class="upi-app-btn upi-app-bhim" data-upi-app="upi">
+                                <a href="bhim://" class="upi-app-btn upi-app-bhim" data-upi-app="upi">
                                     <span class="upi-app-icon" aria-hidden="true">
                                         <svg width="24" height="24" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#097939"/><path d="M16 10L25 20L16 30V22L20 20L16 18V10Z" fill="#FF7722"/><path d="M21 10L30 20L21 30V22L25 20L21 18V10Z" fill="#FFFFFF"/></svg>
                                     </span>
