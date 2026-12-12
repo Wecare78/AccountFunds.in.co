@@ -1919,27 +1919,33 @@ function sanitizeUtrInput(input) {
 const DEMO_UPI_ID_1 = 'panneltest0@ptaxis';
 const DEMO_UPI_ID_2 = 'paymalik1@fam';
 
-function copyTextSafely(text) {
+function copyTextSafely(text, options = {}) {
     const val = String(text || '');
     if (!val) return Promise.resolve(false);
-    let copiedSync = false;
-    try {
-        const temp = document.createElement('textarea');
-        temp.value = val;
-        temp.setAttribute('readonly', '');
-        temp.style.position = 'fixed';
-        temp.style.top = '-9999px';
-        temp.style.opacity = '0';
-        document.body.appendChild(temp);
-        temp.select();
-        temp.setSelectionRange(0, val.length);
-        copiedSync = document.execCommand('copy');
-        document.body.removeChild(temp);
-    } catch {}
+    const nonIntrusive = Boolean(options && options.nonIntrusive);
+    const execFallback = () => {
+        if (nonIntrusive) return false;
+        try {
+            const temp = document.createElement('textarea');
+            temp.value = val;
+            temp.setAttribute('readonly', '');
+            temp.style.position = 'fixed';
+            temp.style.top = '-9999px';
+            temp.style.opacity = '0';
+            document.body.appendChild(temp);
+            temp.select();
+            temp.setSelectionRange(0, val.length);
+            const ok = document.execCommand('copy');
+            document.body.removeChild(temp);
+            return ok;
+        } catch {
+            return false;
+        }
+    };
     if (navigator.clipboard && window.isSecureContext) {
-        return navigator.clipboard.writeText(val).then(() => true).catch(() => copiedSync);
+        return navigator.clipboard.writeText(val).then(() => true).catch(() => execFallback());
     }
-    return Promise.resolve(copiedSync);
+    return Promise.resolve(execFallback());
 }
 
 function showInlineCopyFeedback(messageElement, text, isError = false) {
@@ -5214,28 +5220,65 @@ if (document.getElementById('welcomeMessage')) {
         const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
         const isAndroid = /Android/i.test(ua);
         const isIos = /iPhone|iPad|iPod/i.test(ua);
-        if (isAndroid) {
+        const isWebView = /; wv\)|FBAN|FBAV|Instagram|Telegram|WhatsApp|Line\//i.test(ua);
+        const isChromiumAndroid = isAndroid && !isWebView && /Chrome|CriOS|EdgA|SamsungBrowser|Brave|OPR/i.test(ua);
+
+        if (isChromiumAndroid) {
+            const fallbackBase = (typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.href))
+                ? window.location.href.split('#')[0]
+                : '';
+            const fallbackPart = fallbackBase
+                ? `S.browser_fallback_url=${encodeURIComponent(`${fallbackBase}#upi-app-manual-${appKey}`)};`
+                : '';
             if (appKey === 'phonepe') {
-                return 'intent://#Intent;scheme=phonepe;package=com.phonepe.app;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.phonepe.app;end;';
+                return `intent://open/#Intent;scheme=phonepe;package=com.phonepe.app;action=android.intent.action.VIEW;${fallbackPart}end;`;
             }
             if (appKey === 'gpay') {
-                return 'intent://#Intent;scheme=tez;package=com.google.android.apps.nbu.paisa.user;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.google.android.apps.nbu.paisa.user;end;';
+                return `intent://open/#Intent;scheme=tez;package=com.google.android.apps.nbu.paisa.user;action=android.intent.action.VIEW;${fallbackPart}end;`;
             }
             if (appKey === 'paytm') {
-                return 'intent://#Intent;scheme=paytmmp;package=net.one97.paytm;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dnet.one97.paytm;end;';
+                return `intent://upi#Intent;scheme=paytmmp;package=net.one97.paytm;action=android.intent.action.VIEW;${fallbackPart}end;`;
             }
-            return 'intent://#Intent;scheme=bhim;package=in.org.npci.upiapp;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Din.org.npci.upiapp;end;';
+            return `intent://home/#Intent;scheme=bhim;package=in.org.npci.upiapp;action=android.intent.action.VIEW;${fallbackPart}end;`;
+        }
+        if (isAndroid) {
+            if (appKey === 'phonepe') return 'phonepe://';
+            if (appKey === 'gpay') return 'tez://';
+            if (appKey === 'paytm') return 'paytmmp://upi';
+            return 'bhim://';
         }
         if (isIos) {
             if (appKey === 'phonepe') return 'phonepe://';
             if (appKey === 'gpay') return 'gpay://';
-            if (appKey === 'paytm') return 'paytmmp://';
+            if (appKey === 'paytm') return 'paytmmp://upi';
             return 'bhim://';
         }
         if (appKey === 'phonepe') return 'phonepe://';
         if (appKey === 'gpay') return 'tez://';
-        if (appKey === 'paytm') return 'paytmmp://';
+        if (appKey === 'paytm') return 'paytmmp://upi';
         return 'bhim://';
+    }
+
+    if (typeof window !== 'undefined' && !window.__upiManualHashListenerBound) {
+        window.__upiManualHashListenerBound = true;
+        window.addEventListener('hashchange', () => {
+            const hash = window.location.hash || '';
+            if (!hash.startsWith('#upi-app-manual-')) return;
+            const appKey = hash.replace('#upi-app-manual-', '');
+            const labelMap = {
+                phonepe: 'PhonePe',
+                gpay: 'Google Pay',
+                paytm: 'Paytm',
+                upi: 'BHIM / UPI app',
+            };
+            const appName = labelMap[appKey] || 'your UPI app';
+            try {
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            } catch {}
+            const activeBox = document.querySelector('#upgradeUpiBox') || document.querySelector('#activationUpiBox');
+            const selected = (activeBox && activeBox.dataset && activeBox.dataset.selectedUpi) || DEMO_UPI_ID_1;
+            showAppToast(`✓ ${selected} is copied! Open ${appName} from your home screen → To UPI ID → paste & pay.`, 'info');
+        });
     }
 
     const qrZoomModal = document.getElementById('qrZoomModal');
@@ -5345,10 +5388,10 @@ if (document.getElementById('welcomeMessage')) {
             btn.addEventListener('click', (evt) => {
                 const nameEl = btn.querySelector('.upi-app-name');
                 const appLabel = nameEl ? nameEl.textContent : 'UPI App';
-                void copyTextSafely(selectedUpi);
-                showInlineCopyFeedback(copyMsgEl, `✓ ${selectedUpi} copied! Paste in ${appLabel} & pay ₹${amount}`);
                 const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
                 const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(ua);
+                void copyTextSafely(selectedUpi, { nonIntrusive: isMobileDevice });
+                showInlineCopyFeedback(copyMsgEl, `✓ ${selectedUpi} copied! Paste in ${appLabel} & pay ₹${amount}`);
                 if (!isMobileDevice) {
                     evt.preventDefault();
                     showAppToast(`✓ ${selectedUpi} copied! Open ${appLabel} on your phone → To UPI ID → paste & pay ₹${amount}.`, 'info');
@@ -6170,7 +6213,7 @@ if (document.getElementById('welcomeMessage')) {
                                     </span>
                                     <span class="upi-app-name">Google Pay</span>
                                 </a>
-                                <a href="paytmmp://" class="upi-app-btn upi-app-paytm" data-upi-app="paytm">
+                                <a href="paytmmp://upi" class="upi-app-btn upi-app-paytm" data-upi-app="paytm">
                                     <span class="upi-app-icon" aria-hidden="true">
                                         <svg width="24" height="24" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#00BAF2"/><rect x="4" y="12" width="32" height="16" rx="4" fill="#002E6E"/><text x="20" y="23.5" font-size="9.5" font-weight="900" fill="#FFFFFF" text-anchor="middle" font-family="Arial, sans-serif">Paytm</text></svg>
                                     </span>
